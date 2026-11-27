@@ -70,6 +70,9 @@ single native Windows app — no account, no cloud, no browser engine, no teleme
 Windows 10 / 11, x64. Free. The installer is currently unsigned, so SmartScreen may
 ask for confirmation the first time you run it.
 
+Prefer to try before installing? **[Open the browser demo](https://hpa25.github.io/mindle/demo.html)** —
+no download, no account.
+
 ## Install
 
 Run `Mindle-Setup-1.0.0.exe`. It installs for your Windows account at:
@@ -133,7 +136,7 @@ The board and preferences are stored locally:
 
 Use **Export board...** in the app menu for a portable JSON backup, or **Import
 board...** to restore or move a board between machines. The JSON is compatible with
-the single-file web version at [`../mindle.html`](../mindle.html). Nothing is uploaded.
+[the browser demo](https://hpa25.github.io/mindle/demo.html). Nothing is uploaded.
 
 ## Design
 
@@ -147,6 +150,7 @@ executable and window.
 ## Links
 
 - **Website:** https://hpa25.github.io/mindle/
+- **Live demo:** https://hpa25.github.io/mindle/demo.html
 - **Releases:** https://github.com/hpa25/mindle/releases
 - **Issues:** https://github.com/hpa25/mindle/issues
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
