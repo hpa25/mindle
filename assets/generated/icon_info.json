@@ -1,0 +1,22 @@
+{
+  "app": "Mindle",
+  "generator": "Qwen-Image 2.1 in ComfyUI Desktop",
+  "workflow": "Text to Image (Qwen Image 2.1)",
+  "models": {
+    "diffusion_model": "qwen_image_2.1_int8_convrot.safetensors",
+    "text_encoder": "qwen3vl_8b_int8_convrot.safetensors",
+    "vae": "qwen_image_2.1_vae_bf16.safetensors"
+  },
+  "sampling": {
+    "resolution": "1024x1024",
+    "seed": 424242901,
+    "steps": 25,
+    "cfg": 1.0,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1.0
+  },
+  "positive_prompt": "A premium square app icon for a mindful to-do mindmap app. Flat vector illustration on a deep charcoal rounded-square field with a barely visible warm paper grain. Centered emblem: a small elegant tree of four rounded task cards linked by soft curved branches, in warm coral, golden amber, emerald green and sky blue. The central card is slightly larger and carries a tiny cream check mark. Delicate small dots orbit the mark. Minimal geometric shapes, crisp clean edges, subtle depth, high contrast at small sizes, balanced centered composition, generous padding around the emblem. No text, no letters, no words, no numbers, no logos, no typography, no watermark.",
+  "negative_prompt": "text, letters, typography, words, numbers, captions, labels, watermark, signature, ui screenshot, photo, realistic photograph, clutter, busy composition, low contrast, blurry, distorted, extra limbs, frame border",
+  "selected_render": "icon_v1_dark.png"
+}
