@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mindle — a calm to-do mindmap for Windows</title>
+<meta name="description" content="Mindle is a local-first to-do board that grows like a mindmap. Branch out, check things off, and watch progress roll up. Native Windows app built in Rust.">
+<meta name="theme-color" content="#101218">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="assets/icon.png">
+<link rel="canonical" href="https://hpa25.github.io/mindle/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://hpa25.github.io/mindle/">
+<meta property="og:title" content="Mindle — a calm to-do mindmap">
+<meta property="og:description" content="A local-first to-do board for Windows that grows like a mindmap. Built in Rust. Free download.">
+<meta property="og:image" content="https://hpa25.github.io/mindle/assets/social-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Mindle — a calm to-do mindmap">
+<meta name="twitter:description" content="A local-first to-do board for Windows that grows like a mindmap. Built in Rust.">
+<meta name="twitter:image" content="https://hpa25.github.io/mindle/assets/social-card.png">
+<style>
+  :root {
+    --bg: #101218;
+    --bg-2: #0c0e13;
+    --panel: #181b22;
+    --card: #1c2029;
+    --ink: #f3f0e8;
+    --ink-soft: #d3d6de;
+    --muted: #969dab;
+    --line: rgba(255, 255, 255, 0.09);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --coral: #ef6f5e;
+    --amber: #e2a03f;
+    --fern: #57a773;
+    --sky: #4f91d6;
+    --iris: #8a71d8;
+    --radius: 18px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  ::selection { background: rgba(79, 145, 214, 0.35); }
+  a { color: inherit; }
+  img { display: block; max-width: 100%; }
+  .ambient {
+    position: fixed;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
+    background:
+      radial-gradient(800px 500px at 10% -10%, rgba(239, 111, 94, 0.13), transparent 65%),
+      radial-gradient(700px 500px at 92% 2%, rgba(79, 145, 214, 0.12), transparent 65%),
+      radial-gradient(900px 700px at 80% 100%, rgba(87, 167, 115, 0.09), transparent 70%),
+      var(--bg);
+  }
+  .dots {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1.2px);
+    background-size: 26px 26px;
+    mask-image: linear-gradient(to bottom, black 0%, black 38%, transparent 82%);
+  }
+  .shell { width: min(1180px, calc(100% - 44px)); margin: 0 auto; }
+
+  /* Header */
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(16, 18, 24, 0.74);
+    backdrop-filter: blur(18px) saturate(1.2);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav {
+    height: 68px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    text-decoration: none;
+    font-weight: 710;
+    font-size: 19px;
+    letter-spacing: -0.035em;
+  }
+  .brand img { width: 33px; height: 33px; border-radius: 10px; }
+  .brand i { font-style: normal; color: var(--coral); }
+  .nav-links { display: flex; align-items: center; gap: 26px; font-size: 13px; color: var(--muted); }
+  .nav-links a { text-decoration: none; transition: color 0.15s ease; }
+  .nav-links a:hover { color: var(--ink); }
+  .nav-links .github { color: var(--ink-soft); }
+  .nav-download {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 13px;
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    color: var(--ink) !important;
+    background: rgba(255, 255, 255, 0.04);
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .nav-download:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.25); }
+
+  /* Hero */
+  .hero {
+    display: grid;
+    grid-template-columns: 0.9fr 1.1fr;
+    align-items: center;
+    gap: clamp(30px, 5vw, 72px);
+    padding: clamp(64px, 9vw, 110px) 0 clamp(58px, 7vw, 86px);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 11px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 620;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    background: rgba(255, 255, 255, 0.035);
+  }
+  .pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--fern); box-shadow: 0 0 0 4px rgba(87, 167, 115, 0.12); }
+  h1 {
+    margin: 22px 0 18px;
+    font-size: clamp(44px, 6vw, 73px);
+    line-height: 1.02;
+    letter-spacing: -0.047em;
+    font-weight: 760;
+    max-width: 12ch;
+  }
+  h1 .coral { color: var(--coral); }
+  .lede { color: var(--ink-soft); font-size: clamp(16px, 1.5vw, 18px); max-width: 48ch; margin: 0 0 28px; }
+  .cta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 46px;
+    padding: 0 19px;
+    border-radius: 11px;
+    text-decoration: none;
+    font-size: 13.5px;
+    font-weight: 660;
+    border: 1px solid transparent;
+    transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary { background: var(--ink); color: #171a20; box-shadow: 0 10px 30px -16px rgba(243, 240, 232, 0.6); }
+  .btn.primary:hover { background: #fffdf7; }
+  .btn.secondary { border-color: var(--line-strong); color: var(--ink); background: rgba(255, 255, 255, 0.03); }
+  .btn.secondary:hover { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.26); }
+  .btn svg { width: 15px; height: 15px; }
+  .meta-line { margin: 16px 0 0; color: var(--muted); font-size: 12px; display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+  .meta-line .sep { opacity: 0.45; }
+  .hero-art { position: relative; }
+  .hero-art::before {
+    content: "";
+    position: absolute;
+    inset: 8% -4% -12% 4%;
+    background: radial-gradient(ellipse at center, rgba(239, 111, 94, 0.19), rgba(79, 145, 214, 0.12) 42%, transparent 70%);
+    filter: blur(36px);
+    z-index: -1;
+  }
+  .shot-frame {
+    border: 1px solid var(--line-strong);
+    border-radius: 19px;
+    overflow: hidden;
+    background: var(--panel);
+    box-shadow: 0 40px 90px -40px rgba(0, 0, 0, 0.85), 0 12px 34px -20px rgba(0, 0, 0, 0.7);
+    transform: rotate(0.7deg);
+  }
+  .shot-frame img { width: 100%; height: auto; }
+  .shot-caption { display: block; text-align: right; color: var(--muted); font-size: 11px; margin-top: 10px; padding-right: 3px; }
+
+  /* Sections */
+  .section { padding: clamp(54px, 7vw, 88px) 0; }
+  .eyebrow { color: var(--coral); font-size: 10px; font-weight: 720; letter-spacing: 0.14em; text-transform: uppercase; }
+  h2 { margin: 12px 0 14px; font-size: clamp(30px, 3.8vw, 44px); line-height: 1.08; letter-spacing: -0.038em; font-weight: 740; max-width: 18ch; }
+  .section-copy { color: var(--muted); max-width: 58ch; margin: 0; font-size: 15px; }
+  .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 32px; }
+  .feature {
+    position: relative;
+    padding: 21px 20px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: linear-gradient(160deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015) 60%);
+  }
+  .feature .mark { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 13%, transparent); margin-bottom: 17px; }
+  .feature h3 { margin: 0 0 7px; font-size: 14.5px; letter-spacing: -0.01em; font-weight: 660; }
+  .feature p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
+  .keys {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 28px;
+    padding: 13px 15px;
+    width: fit-content;
+    max-width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.025);
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .keys kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 23px;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid var(--line-strong);
+    border-bottom-color: rgba(255, 255, 255, 0.24);
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--ink-soft);
+    font: 600 10px/1 "Segoe UI", system-ui, sans-serif;
+  }
+
+  /* Workflow strip */
+  .workflow {
+    display: grid;
+    grid-template-columns: 1.1fr 0.9fr;
+    gap: 18px;
+    align-items: stretch;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    padding: 34px 0;
+  }
+  .workflow h2 { margin: 0 0 10px; font-size: clamp(24px, 3vw, 34px); max-width: 20ch; }
+  .workflow p { margin: 0; color: var(--muted); font-size: 13.5px; max-width: 50ch; }
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .step { border-left: 1px solid var(--line-strong); padding-left: 14px; }
+  .step b { display: block; font-size: 13px; margin-bottom: 4px; }
+  .step span { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+
+  /* Download */
+  .download-wrap { padding: clamp(50px, 7vw, 86px) 0 clamp(62px, 8vw, 96px); }
+  .download {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--line-strong);
+    border-radius: 24px;
+    padding: clamp(28px, 5vw, 54px);
+    background:
+      radial-gradient(700px 350px at 90% -10%, rgba(79, 145, 214, 0.14), transparent 65%),
+      radial-gradient(600px 350px at 0% 110%, rgba(239, 111, 94, 0.13), transparent 65%),
+      linear-gradient(160deg, #1c2029, #15181f);
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: clamp(20px, 3vw, 34px);
+    align-items: center;
+  }
+  .download img { width: 84px; height: 84px; border-radius: 22px; box-shadow: 0 20px 40px -20px rgba(0, 0, 0, 0.8); }
+  .download h2 { margin: 0 0 8px; font-size: clamp(27px, 3.6vw, 40px); max-width: none; }
+  .download p { margin: 0 0 20px; color: var(--muted); max-width: 62ch; font-size: 13.5px; }
+  .download .cta { margin-bottom: 14px; }
+  .small-links { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 11.5px; }
+  .small-links a { color: var(--ink-soft); text-underline-offset: 3px; }
+  .note { margin-top: 14px !important; color: var(--muted); font-size: 10.5px !important; }
+
+  /* Footer */
+  footer { border-top: 1px solid var(--line); padding: 25px 0 35px; color: var(--muted); font-size: 11.5px; }
+  .footer-inner { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .footer-links { display: flex; gap: 18px; }
+  .footer-links a { color: var(--muted); text-decoration: none; }
+  .footer-links a:hover { color: var(--ink); }
+
+  @media (max-width: 980px) {
+    .hero { grid-template-columns: 1fr; gap: 38px; }
+    .hero-art { max-width: 720px; }
+    .feature-grid { grid-template-columns: repeat(2, 1fr); }
+    .workflow { grid-template-columns: 1fr; gap: 24px; }
+  }
+  @media (max-width: 720px) {
+    .nav { height: 61px; }
+    .nav-links { gap: 14px; }
+    .nav-links a:not(.nav-download) { display: none; }
+    .hero { padding-top: 54px; }
+    h1 { font-size: clamp(40px, 12vw, 58px); }
+    .feature-grid { grid-template-columns: 1fr; }
+    .download { grid-template-columns: 1fr; }
+    .download img { width: 66px; height: 66px; border-radius: 18px; }
+    .steps { grid-template-columns: 1fr; gap: 13px; }
+    .step { border-left: 0; border-top: 1px solid var(--line); padding: 12px 0 0; }
+    .shot-frame { transform: none; }
+    .shot-caption { text-align: left; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    * { transition-duration: 0.01ms !important; }
+  }
+</style>
+</head>
+<body>
+<div class="ambient"></div>
+<div class="dots"></div>
+
+<header class="site-header">
+  <div class="shell nav">
+    <a class="brand" href="./" aria-label="Mindle home">
+      <img src="assets/icon.png" alt="">
+      <span>Mindle<i>.</i></span>
+    </a>
+    <nav class="nav-links" aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a class="github" href="https://github.com/hpa25/mindle">GitHub</a>
+      <a class="nav-download" href="https://github.com/hpa25/mindle/releases/latest">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="shell hero">
+    <div>
+      <span class="pill"><span class="dot"></span> v1.0.0 · Windows 10 / 11</span>
+      <h1>A calmer way to get things done<span class="coral">.</span></h1>
+      <p class="lede">Mindle is a local-first to-do board that grows like a mindmap. Branch out, check things off, and watch progress roll up the tree.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/hpa25/mindle/releases/latest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg>
+          Download for Windows
+        </a>
+        <a class="btn secondary" href="https://github.com/hpa25/mindle">View source</a>
+      </div>
+      <p class="meta-line">Free <span class="sep">·</span> No account <span class="sep">·</span> Local board data <span class="sep">·</span> 5.4 MB native app</p>
+    </div>
+    <div class="hero-art">
+      <div class="shot-frame">
+        <img src="assets/screenshot.png" width="1296" height="879" alt="Mindle desktop app with a branching to-do board">
+      </div>
+      <span class="shot-caption">Right-click a card for actions.</span>
+    </div>
+  </section>
+
+  <section class="shell section" id="features">
+    <span class="eyebrow">Built for focus</span>
+    <h2>Tasks that branch, not lists that bury.</h2>
+    <p class="section-copy">Mindle keeps the shape of a project visible. Cards grow outward from a central board, so you always know where you are — and what's next.</p>
+    <div class="feature-grid">
+      <article class="feature" style="--accent: var(--coral)">
+        <div class="mark"></div>
+        <h3>A board that thinks in branches</h3>
+        <p>Drag cards anywhere, or press L and Mindle tidies the whole tree. Parents, subtasks, and colors keep related work together.</p>
+      </article>
+      <article class="feature" style="--accent: var(--amber)">
+        <div class="mark"></div>
+        <h3>Progress rolls up</h3>
+        <p>Check a subtask and its branch progress moves with it. Complete a parent to finish its whole subtree in one pass.</p>
+      </article>
+      <article class="feature" style="--accent: var(--fern)">
+        <div class="mark"></div>
+        <h3>Keyboard-first, not keyboard-only</h3>
+        <p>Tab adds a subtask. Enter adds a task. F2 renames. Arrows move. Right-click opens card actions. Everything has a shortcut.</p>
+      </article>
+      <article class="feature" style="--accent: var(--sky)">
+        <div class="mark"></div>
+        <h3>Find anything fast</h3>
+        <p>Ctrl K searches every card, dims the rest of the board, and jumps between matches without losing your place.</p>
+      </article>
+      <article class="feature" style="--accent: var(--iris)">
+        <div class="mark"></div>
+        <h3>Yours, locally</h3>
+        <p>Boards autosave to your Windows profile. No account, no cloud, no telemetry. Export a portable JSON backup whenever you like.</p>
+      </article>
+      <article class="feature" style="--accent: var(--coral)">
+        <div class="mark"></div>
+        <h3>Small and native</h3>
+        <p>A single Rust executable using Windows' native drawing path. No Electron, no browser engine, no background updater.</p>
+      </article>
+    </div>
+    <div class="keys" aria-label="Popular shortcuts">
+      <span>Try it with</span>
+      <kbd>Tab</kbd><span>subtask</span>
+      <kbd>Enter</kbd><span>task</span>
+      <kbd>Space</kbd><span>done</span>
+      <kbd>Ctrl K</kbd><span>search</span>
+      <kbd>L</kbd><span>tidy</span>
+    </div>
+  </section>
+
+  <section class="shell section" id="how">
+    <div class="workflow">
+      <div>
+        <span class="eyebrow">How it works</span>
+        <h2>Start with one thought. Grow it outward.</h2>
+        <p>No setup, no onboarding maze. Add a card, give it a child, and keep going until the project has shape. Mindle handles the layout and the math.</p>
+      </div>
+      <div class="steps">
+        <div class="step"><b>1. Add a card</b><span>Press Tab anywhere on the board.</span></div>
+        <div class="step"><b>2. Branch out</b><span>Subtasks stack tidy; drag freely when you want to rearrange.</span></div>
+        <div class="step"><b>3. Check it off</b><span>Progress and completion roll up through every parent.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="shell download-wrap" id="download">
+    <div class="download">
+      <img src="assets/icon.png" alt="Mindle app icon">
+      <div>
+        <span class="eyebrow">Get Mindle</span>
+        <h2>Download Mindle for Windows</h2>
+        <p>Run the installer for a normal Windows app with desktop and Start Menu shortcuts. Prefer portable? Use the ZIP, or grab the checksums to verify your download.</p>
+        <div class="cta">
+          <a class="btn primary" href="https://github.com/hpa25/mindle/releases/latest">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg>
+            Download installer
+          </a>
+          <a class="btn secondary" href="https://github.com/hpa25/mindle/releases/download/v1.0.0/Mindle-1.0.0-portable.zip">Portable ZIP</a>
+        </div>
+        <div class="small-links">
+          <a href="https://github.com/hpa25/mindle/releases/tag/v1.0.0">Release notes</a>
+          <a href="https://github.com/hpa25/mindle/releases/download/v1.0.0/SHA256SUMS.txt">SHA-256 checksums</a>
+          <a href="https://github.com/hpa25/mindle">Source on GitHub</a>
+        </div>
+        <p class="note">Windows 10 / 11, x64. The installer is currently unsigned, so SmartScreen may ask for confirmation. Boards live in %APPDATA%\Mindle and are never uploaded.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="shell footer-inner">
+    <span>Mindle 1.0.0 · Built with Rust + egui</span>
+    <div class="footer-links">
+      <a href="https://github.com/hpa25/mindle">GitHub</a>
+      <a href="https://github.com/hpa25/mindle/releases/latest">Releases</a>
+      <a href="https://github.com/hpa25/mindle/blob/main/CHANGELOG.md">Changelog</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

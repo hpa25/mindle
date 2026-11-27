@@ -1,45 +1,85 @@
-# Mindle
+<p align="center">
+  <img src="assets/mindle_icon.png" width="104" alt="Mindle app icon">
+</p>
 
-A calm, native to-do mindmap board — built in Rust with `eframe`/`egui`.
+<h1 align="center">Mindle</h1>
 
-**Version 1.0.0**
+<p align="center">
+  <strong>A calmer way to get things done.</strong><br>
+  A local-first to-do mindmap for Windows, built in Rust.
+</p>
 
-![Mindle desktop app](assets/screenshot.png)
+<p align="center">
+  <a href="https://github.com/hpa25/mindle/releases/latest">
+    <img src="https://img.shields.io/badge/Download_for_Windows-v1.0.0-ef6f5e?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Mindle for Windows">
+  </a>
+  <a href="https://hpa25.github.io/mindle/">
+    <img src="https://img.shields.io/badge/Website-hpa25.github.io%2Fmindle-4f91d6?style=for-the-badge" alt="Mindle website">
+  </a>
+</p>
 
-## What it does
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-1c2029?style=flat-square" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/built_with-Rust%20%2B%20egui-e2a03f?style=flat-square" alt="Built with Rust and egui">
+  <img src="https://img.shields.io/github/v/release/hpa25/mindle?style=flat-square&color=57a773" alt="Latest release">
+  <img src="https://img.shields.io/github/stars/hpa25/mindle?style=flat-square&color=8a71d8" alt="GitHub stars">
+</p>
 
-- Branching task cards with drag-to-arrange and tidy auto-layout
-- Subtasks and sibling tasks, inline renaming, branch colors
-- Right-click card menu, plus dock actions with tooltips
-- Checking a parent card completes its whole subtree; ancestors roll up automatically
-- Progress ring, per-branch meters, and an all-done celebration toast
-- Search, spatial arrow-key navigation, undo/redo, fit-to-screen, zoom
-- Dark and light themes
-- Autosaves a portable JSON board on this PC, with native import/export
-- Native window icon, executable icon, desktop shortcut, and Start Menu shortcut
+<p align="center">
+  <a href="https://hpa25.github.io/mindle/"><strong>Website</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/hpa25/mindle/releases/latest"><strong>Download</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/hpa25/mindle/releases/tag/v1.0.0"><strong>Release notes</strong></a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md"><strong>Changelog</strong></a>
+</p>
+
+![Mindle desktop app with a branching to-do board](assets/screenshot.png)
+
+## Why Mindle
+
+Most to-do apps give you a longer list. Mindle gives your work a shape. Start with
+one card, branch into subtasks, and watch progress roll back up the tree. It is a
+single native Windows app — no account, no cloud, no browser engine, no telemetry.
+
+## Highlights
+
+- **A board that thinks in branches.** Drag cards anywhere, or press `L` and Mindle
+  tidies the whole tree.
+- **Progress rolls up.** Check a subtask and its branch meter moves with it. Complete
+  a parent to finish its whole subtree in one pass.
+- **Keyboard-first.** `Tab` adds a subtask, `Enter` adds a task, `F2` renames, arrows
+  move, `Ctrl K` searches. Right-click any card for actions.
+- **Find anything fast.** Search dims the rest of the board and jumps between matches
+  without losing your place.
+- **Yours, locally.** Boards autosave to your Windows profile as portable JSON.
+  No account, no sync service, no telemetry.
+- **Small and native.** One Rust executable using native Windows drawing. No Electron,
+  no bundled browser, no background updater.
+- **Dark and light themes**, undo/redo, zoom, fit-to-screen, and an all-done celebration.
 
 ## Download
 
-[Download the latest Windows installer](https://github.com/hpa25/mindle/releases/latest) from the **Releases** page.
+| Build | Best for |
+| --- | --- |
+| **[Mindle-Setup-1.0.0.exe](https://github.com/hpa25/mindle/releases/download/v1.0.0/Mindle-Setup-1.0.0.exe)** | Normal install with Desktop and Start Menu shortcuts |
+| **[Mindle-1.0.0-portable.zip](https://github.com/hpa25/mindle/releases/download/v1.0.0/Mindle-1.0.0-portable.zip)** | No install; extract and run `Mindle.exe` |
+| **[SHA256SUMS.txt](https://github.com/hpa25/mindle/releases/download/v1.0.0/SHA256SUMS.txt)** | Verify your download |
+
+Windows 10 / 11, x64. Free. The installer is currently unsigned, so SmartScreen may
+ask for confirmation the first time you run it.
 
 ## Install
 
-Run `Mindle-Setup-1.0.0.exe`. It installs for your Windows account, creates
-Desktop and Start Menu shortcuts, and adds a standard uninstaller. Administrator
-rights are not required.
-
-The installer places the app at:
+Run `Mindle-Setup-1.0.0.exe`. It installs for your Windows account at:
 
 ```text
 %LOCALAPPDATA%\Programs\Mindle\Mindle.exe
 ```
 
-The app icon was generated with **Qwen-Image 2.1 in ComfyUI Desktop**. The selected
-render and its model, seed, and prompt are recorded in
-[`assets/generated/icon_info.json`](assets/generated/icon_info.json) and
-[`assets/generated/icon_v1_dark.png`](assets/generated/icon_v1_dark.png). It was
-processed into a transparent, multi-resolution Windows icon and embedded in the
-executable and window.
+Administrator rights are not required. The uninstaller is listed in Windows Settings,
+and your boards are kept in `%APPDATA%\Mindle` — uninstalling does not delete them.
 
 ## Controls
 
@@ -63,10 +103,12 @@ executable and window.
 
 ## Build
 
-Requirements: Windows, Rust with the MSVC toolchain, and the Visual Studio C++
-build tools (for the Windows icon resource).
+Requirements: Windows, Rust with the MSVC toolchain, and the Visual Studio C++ build
+tools (for the Windows icon resource).
 
 ```powershell
+git clone https://github.com/hpa25/mindle.git
+cd mindle
 cargo build --release
 .\target\release\mindle.exe
 ```
@@ -80,10 +122,7 @@ Release artifacts are written to `release/`:
 - `Mindle-1.0.0-portable.zip` — standalone executable, icon, and README
 - `SHA256SUMS.txt` — checksums for the release files
 
-The installer keeps user boards in `%APPDATA%\Mindle`; uninstalling does not
-delete them.
-
-## Data
+## Data and privacy
 
 The board and preferences are stored locally:
 
@@ -93,5 +132,21 @@ The board and preferences are stored locally:
 ```
 
 Use **Export board...** in the app menu for a portable JSON backup, or **Import
-board...** to restore or move a board between machines. The JSON is compatible
-with the single-file web version at [`../mindle.html`](../mindle.html).
+board...** to restore or move a board between machines. The JSON is compatible with
+the single-file web version at [`../mindle.html`](../mindle.html). Nothing is uploaded.
+
+## Design
+
+The app icon was generated with **Qwen-Image 2.1 in ComfyUI Desktop**. The selected
+render and its model, seed, and prompt are recorded in
+[`assets/generated/icon_info.json`](assets/generated/icon_info.json) and
+[`assets/generated/icon_v1_dark.png`](assets/generated/icon_v1_dark.png). It was
+processed into a transparent, multi-resolution Windows icon and embedded in the
+executable and window.
+
+## Links
+
+- **Website:** https://hpa25.github.io/mindle/
+- **Releases:** https://github.com/hpa25/mindle/releases
+- **Issues:** https://github.com/hpa25/mindle/issues
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
