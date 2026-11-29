@@ -30,7 +30,7 @@
   "name": "Mindle",
   "applicationCategory": "ProductivityApplication",
   "operatingSystem": "Windows 10, Windows 11",
-  "softwareVersion": "1.1.0",
+  "softwareVersion": "1.2.0",
   "description": "A local-first to-do mindmap and idea board for Windows. Branch tasks into subtasks, switch to a freeform Ideas canvas, and keep local version history.",
   "url": "https://hpa25.github.io/mindle/",
   "downloadUrl": "https://github.com/hpa25/mindle/releases/latest",
@@ -361,7 +361,7 @@
 <main>
   <section class="shell hero">
     <div>
-      <span class="pill"><span class="dot"></span> v1.1.0 · Windows 10 / 11</span>
+      <span class="pill"><span class="dot"></span> v1.2.0 · Windows 10 / 11</span>
       <h1>A calmer way to get things done<span class="coral">.</span></h1>
       <p class="lede">Mindle is a local-first to-do board that grows like a mindmap. Branch out, check things off, and watch progress roll up. When the shape isn't clear yet, switch to Ideas and connect the dots.</p>
       <div class="cta">
@@ -417,6 +417,11 @@
         <h3>Keyboard-first. Native underneath.</h3>
         <p>Tab and Enter create. F2 renames. Ctrl K searches. L tidies. All inside one small Rust executable — no Electron, no bundled browser.</p>
       </article>
+      <article class="feature" style="--accent: var(--teal)">
+        <div class="mark"></div>
+        <h3>Agent-ready</h3>
+        <p>Connect Claude, Cursor, OpenCode, or Codex to the live plan with the bundled MCP server. Agents can add tasks, connect ideas, and focus the map.</p>
+      </article>
     </div>
     <div class="keys" aria-label="Popular shortcuts">
       <span>Try it with</span>
@@ -455,12 +460,13 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg>
             Download installer
           </a>
-          <a class="btn secondary" href="https://github.com/hpa25/mindle/releases/download/v1.1.0/Mindle-1.1.0-portable.zip">Portable ZIP</a>
+          <a class="btn secondary" href="https://github.com/hpa25/mindle/releases/download/v1.2.0/Mindle-1.2.0-portable.zip">Portable ZIP</a>
         </div>
         <div class="small-links">
           <a href="demo.html">Try the task demo</a>
-          <a href="https://github.com/hpa25/mindle/releases/tag/v1.1.0">Release notes</a>
-          <a href="https://github.com/hpa25/mindle/releases/download/v1.1.0/SHA256SUMS.txt">SHA-256 checksums</a>
+          <a href="https://github.com/hpa25/mindle/releases/tag/v1.2.0">Release notes</a>
+          <a href="https://github.com/hpa25/mindle/releases/download/v1.2.0/SHA256SUMS.txt">SHA-256 checksums</a>
+          <a href="https://github.com/hpa25/mindle/blob/main/docs/MCP.md">Agent setup</a>
           <a href="https://github.com/hpa25/mindle">Source on GitHub</a>
         </div>
         <p class="note">Windows 10 / 11, x64. The installer is currently unsigned, so SmartScreen may ask for confirmation. Boards live in %APPDATA%\Mindle and are never uploaded. The browser demo covers the task board; Ideas and version history are in the desktop app.</p>
@@ -471,7 +477,7 @@
 
 <footer>
   <div class="shell footer-inner">
-    <span>Mindle 1.1.0 · Built with Rust + egui</span>
+    <span>Mindle 1.2.0 · Built with Rust + egui</span>
     <div class="footer-links">
       <a href="demo.html">Web demo</a>
       <a href="https://github.com/hpa25/mindle">GitHub</a>

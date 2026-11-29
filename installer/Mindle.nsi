@@ -1,4 +1,4 @@
-; Mindle 1.1.0 per-user installer
+; Mindle 1.2.0 per-user installer
 ; Compile from the project root with:
 ;   makensis installer\Mindle.nsi
 
@@ -7,19 +7,19 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 Name "Mindle"
-OutFile "..\release\Mindle-Setup-1.1.0.exe"
+OutFile "..\release\Mindle-Setup-1.2.0.exe"
 InstallDir "$LOCALAPPDATA\Programs\Mindle"
 InstallDirRegKey HKCU "Software\Mindle" "InstallDir"
 Icon "..\assets\mindle.ico"
 UninstallIcon "..\assets\mindle.ico"
 BrandingText "Mindle"
 
-VIProductVersion "1.1.0.0"
+VIProductVersion "1.2.0.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Mindle"
 VIAddVersionKey /LANG=1033 "CompanyName" "Mindle"
 VIAddVersionKey /LANG=1033 "FileDescription" "Mindle Setup"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.1.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.1.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.2.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.2.0"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 Mindle"
 VIAddVersionKey /LANG=1033 "Comments" "Per-user installer. Boards stay in the user's AppData folder."
 
@@ -58,9 +58,11 @@ Section "Mindle" SecMain
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File /oname=Mindle.exe "..\target\release\mindle.exe"
+  File /oname=mindle-mcp.exe "..\target\release\mindle-mcp.exe"
   File "..\assets\mindle.ico"
   File "..\README.md"
   File "..\CHANGELOG.md"
+  File "..\docs\MCP.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\Mindle"
@@ -70,7 +72,7 @@ Section "Mindle" SecMain
 
   WriteRegStr HKCU "Software\Mindle" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "DisplayName" "Mindle"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "DisplayVersion" "1.1.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "DisplayVersion" "1.2.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "Publisher" "Mindle"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "DisplayIcon" "$INSTDIR\Mindle.exe,0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "InstallLocation" "$INSTDIR"
@@ -89,9 +91,11 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\Mindle"
 
   Delete "$INSTDIR\Mindle.exe"
+  Delete "$INSTDIR\mindle-mcp.exe"
   Delete "$INSTDIR\Mindle.ico"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\CHANGELOG.md"
+  Delete "$INSTDIR\MCP.md"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 

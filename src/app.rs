@@ -1,5 +1,6 @@
+use crate::bridge;
 use crate::ideas::{IdeaBoard, IdeaSaveFile, IDEA_BASE_HEIGHT, IDEA_WIDTH};
-use crate::model::{clamp, clean_text, Board, SaveFile, ViewData, PALETTE};
+use crate::model::{clamp, clean_text, is_hex, Board, SaveFile, ViewData, PALETTE};
 use crate::theme::{self, alpha, font, hex, mix, scale_alpha, Colors, Icon};
 use crate::versioning::{self, VersionEntry, VersionStatus};
 use eframe::egui::{
@@ -7,6 +8,7 @@ use eframe::egui::{
     Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -144,6 +146,42 @@ enum HistoryAction {
     Restore(VersionEntry),
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct AgentPlanInput {
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    tasks: Vec<AgentTaskInput>,
+    #[serde(default)]
+    ideas: Vec<AgentIdeaInput>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct AgentTaskInput {
+    #[serde(default)]
+    id: Option<String>,
+    title: String,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    children: Vec<AgentTaskInput>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct AgentIdeaInput {
+    #[serde(default)]
+    id: Option<String>,
+    title: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    links: Vec<String>,
+}
+
 pub struct MindleApp {
     board: Board,
     history: Vec<Board>,
@@ -163,6 +201,10 @@ pub struct MindleApp {
     link_source: Option<String>,
     history_open: bool,
     history_status: Option<VersionStatus>,
+    bridge: Option<bridge::BridgeHandle>,
+    bridge_last_publish: Instant,
+    bridge_last_snapshot: String,
+    agents_open: bool,
     selected: Option<String>,
     editing: Option<EditState>,
     view: View,
@@ -255,6 +297,8 @@ impl MindleApp {
             }
         }
 
+        let bridge = bridge::start(&app_dir().join("bridge.json")).ok();
+
         let mut app = Self {
             board,
             history: Vec::new(),
@@ -280,6 +324,10 @@ impl MindleApp {
             link_source: None,
             history_open: false,
             history_status: None,
+            bridge,
+            bridge_last_publish: Instant::now(),
+            bridge_last_snapshot: String::new(),
+            agents_open: false,
             selected: None,
             editing: None,
             view: View {
@@ -450,22 +498,26 @@ impl MindleApp {
         });
     }
 
+    fn record_task_history(&mut self) {
+        self.history.push(self.board.clone());
+        if self.history.len() > 80 {
+            self.history.remove(0);
+        }
+        self.future.clear();
+    }
+
+    fn record_idea_history(&mut self) {
+        self.idea_history.push(self.idea_board.clone());
+        if self.idea_history.len() > 80 {
+            self.idea_history.remove(0);
+        }
+        self.idea_future.clear();
+    }
+
     fn record_history(&mut self) {
         match self.workspace {
-            Workspace::Tasks => {
-                self.history.push(self.board.clone());
-                if self.history.len() > 80 {
-                    self.history.remove(0);
-                }
-                self.future.clear();
-            }
-            Workspace::Ideas => {
-                self.idea_history.push(self.idea_board.clone());
-                if self.idea_history.len() > 80 {
-                    self.idea_history.remove(0);
-                }
-                self.idea_future.clear();
-            }
+            Workspace::Tasks => self.record_task_history(),
+            Workspace::Ideas => self.record_idea_history(),
         }
     }
 
@@ -854,6 +906,13 @@ impl MindleApp {
             }
             return;
         }
+        if self.agents_open {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                self.agents_open = false;
+            }
+            return;
+        }
 
         if self.editing.is_some() {
             self.handle_edit_keys(ctx);
@@ -1052,7 +1111,7 @@ impl MindleApp {
     }
 
     fn handle_canvas_input(&mut self, ctx: &egui::Context) {
-        if self.modal.is_some() || self.history_open {
+        if self.modal.is_some() || self.history_open || self.agents_open {
             return;
         }
         let pointer = ctx.input(|i| i.pointer.interact_pos());
@@ -2196,7 +2255,7 @@ impl MindleApp {
     }
 
     fn close_popups_on_press(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.pointer.any_pressed()) || self.modal.is_some() || self.history_open {
+        if !ctx.input(|i| i.pointer.any_pressed()) || self.modal.is_some() || self.history_open || self.agents_open {
             return;
         }
         let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) else {
@@ -2220,7 +2279,7 @@ impl MindleApp {
     }
 
     fn handle_context_menu_open(&mut self, ctx: &egui::Context) {
-        if self.modal.is_some() || self.history_open {
+        if self.modal.is_some() || self.history_open || self.agents_open {
             return;
         }
         if !ctx.input(|i| i.pointer.secondary_clicked()) {
@@ -3009,6 +3068,7 @@ impl MindleApp {
                             "tidy",
                         );
                         menu_item(ui, c, Icon::Branch, "Version history...", None, false, &mut action, "history");
+                        menu_item(ui, c, Icon::Sparkle, "Connect agents...", None, false, &mut action, "agents");
                         menu_separator(ui, c);
                         if self.workspace == Workspace::Ideas {
                             menu_item(ui, c, Icon::Download, "Export ideas...", None, false, &mut action, "export-ideas");
@@ -3060,6 +3120,10 @@ impl MindleApp {
                     Workspace::Ideas => self.tidy_ideas(),
                 },
                 "history" => self.open_history(),
+                "agents" => {
+                    self.agents_open = true;
+                    self.history_open = false;
+                }
                 "export" => self.export_board(),
                 "import" => self.import_board(),
                 "export-ideas" => self.export_ideas(),
@@ -3585,6 +3649,9 @@ impl MindleApp {
         if self.toast.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
+        if self.bridge.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
     }
 }
 
@@ -3985,7 +4052,7 @@ impl MindleApp {
     }
 
     fn handle_idea_canvas_input(&mut self, ctx: &egui::Context) {
-        if self.modal.is_some() || self.history_open {
+        if self.modal.is_some() || self.history_open || self.agents_open {
             return;
         }
         let Some(pointer) = ctx.input(|i| i.pointer.interact_pos()) else {
@@ -5260,6 +5327,533 @@ impl MindleApp {
         self.toast("Starter ideas loaded");
     }
 
+    fn pump_bridge(&mut self, ctx: &egui::Context) {
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let snapshot = self.agent_plan_json();
+        if snapshot != self.bridge_last_snapshot
+            || self.bridge_last_publish.elapsed() > Duration::from_millis(700)
+        {
+            bridge.publish(snapshot.clone());
+            self.bridge_last_snapshot = snapshot;
+            self.bridge_last_publish = Instant::now();
+        }
+        let commands = bridge.drain();
+        if commands.is_empty() {
+            return;
+        }
+        for command in commands {
+            let result = self.apply_agent_command(&command.action, command.args, ctx);
+            let _ = command.reply.send(result);
+        }
+        let snapshot = self.agent_plan_json();
+        bridge.publish(snapshot.clone());
+        self.bridge_last_snapshot = snapshot;
+        self.bridge_last_publish = Instant::now();
+    }
+
+    fn agent_plan_json(&self) -> String {
+        serde_json::to_string_pretty(&self.agent_plan_value()).unwrap_or_else(|_| "{}".into())
+    }
+
+    fn agent_plan_value(&self) -> Value {
+        let mut tasks = Vec::new();
+        self.collect_agent_tasks(&self.board.root_id, 0, &mut tasks);
+        let ideas: Vec<Value> = self
+            .idea_board
+            .nodes
+            .values()
+            .map(|node| {
+                json!({
+                    "id": node.id,
+                    "title": node.text,
+                    "note": node.note,
+                    "color": node.color,
+                    "links": node.links,
+                })
+            })
+            .collect();
+        let (total, done) = self.board.board_stats();
+        json!({
+            "project": self.board.node(&self.board.root_id).map(|n| n.text.clone()).unwrap_or_default(),
+            "workspace": if self.workspace == Workspace::Ideas { "ideas" } else { "tasks" },
+            "tasks": tasks,
+            "ideas": ideas,
+            "stats": {
+                "tasks": total,
+                "done": done,
+                "ideas": self.idea_board.len(),
+                "links": self.idea_board.link_count(),
+            },
+            "bridge": self.bridge.as_ref().map(|b| b.url().to_string()),
+            "version": env!("CARGO_PKG_VERSION"),
+        })
+    }
+
+    fn collect_agent_tasks(&self, id: &str, depth: usize, out: &mut Vec<Value>) {
+        let Some(node) = self.board.node(id) else {
+            return;
+        };
+        out.push(json!({
+            "id": node.id,
+            "parent_id": node.parent_id,
+            "title": node.text,
+            "done": node.done,
+            "color": node.color,
+            "depth": depth,
+        }));
+        for child in self.board.children_ids(id) {
+            self.collect_agent_tasks(&child, depth + 1, out);
+        }
+    }
+
+    fn apply_agent_command(
+        &mut self,
+        action: &str,
+        args: Value,
+        ctx: &egui::Context,
+    ) -> Result<Value, String> {
+        match action {
+            "ping" | "status" => Ok(self.agent_plan_value()),
+            "get_plan" => Ok(self.agent_plan_value()),
+            "set_project" => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim();
+                if title.is_empty() {
+                    return Err("A project title is required.".into());
+                }
+                let root = self.board.root_id.clone();
+                self.record_task_history();
+                self.board.rename(&root, title);
+                self.save_board();
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
+            "add_task" => {
+                let parent = args
+                    .get("parent_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| self.board.nodes.contains_key(*id))
+                    .unwrap_or(&self.board.root_id)
+                    .to_string();
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("New task");
+                let done = args.get("done").and_then(Value::as_bool).unwrap_or(false);
+                let color = args
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .filter(|c| is_hex(c));
+                let (x, y) = self.agent_task_position(&parent);
+                self.record_task_history();
+                let id = self
+                    .board
+                    .create_node(&parent, title, color, x, y)
+                    .ok_or_else(|| "Parent task not found.".to_string())?;
+                if done {
+                    self.board.set_subtree_done(&id, true);
+                    self.board.sync_ancestors(Some(&parent));
+                }
+                self.save_board();
+                Ok(json!({ "id": id, "plan": self.agent_plan_value() }))
+            }
+            "update_task" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "A task id is required.".to_string())?
+                    .to_string();
+                if !self.board.nodes.contains_key(&id) {
+                    return Err("Task not found.".into());
+                }
+                self.record_task_history();
+                if let Some(title) = args.get("title").and_then(Value::as_str) {
+                    self.board.rename(&id, title);
+                }
+                if let Some(color) = args.get("color") {
+                    self.board.set_color(&id, color.as_str().filter(|c| is_hex(c)));
+                }
+                if let Some(done) = args.get("done").and_then(Value::as_bool) {
+                    if id != self.board.root_id {
+                        self.board.set_subtree_done(&id, done);
+                        let parent = self
+                            .board
+                            .node(&id)
+                            .and_then(|n| n.parent_id.clone());
+                        self.board.sync_ancestors(parent.as_deref());
+                    }
+                }
+                self.save_board();
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
+            "delete_task" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "A task id is required.".to_string())?;
+                if id == self.board.root_id {
+                    return Err("The project root cannot be deleted.".into());
+                }
+                if !self.board.nodes.contains_key(id) {
+                    return Err("Task not found.".into());
+                }
+                self.record_task_history();
+                self.board.delete_subtree(id);
+                self.save_board();
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
+            "add_idea" => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("New idea");
+                let note = args.get("note").and_then(Value::as_str).unwrap_or("");
+                let color = args
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .filter(|c| is_hex(c));
+                let (x, y) = self.agent_idea_position();
+                self.record_idea_history();
+                let id = self.idea_board.create_node(title, x, y);
+                if !note.is_empty() {
+                    self.idea_board.set_note(&id, note);
+                }
+                if let Some(color) = color {
+                    self.idea_board.set_color(&id, Some(color));
+                }
+                if let Some(links) = args.get("links").and_then(Value::as_array) {
+                    for link in links.iter().filter_map(Value::as_str) {
+                        if self.idea_board.nodes.contains_key(link) {
+                            self.idea_board.add_link(&id, link);
+                        }
+                    }
+                }
+                self.save_ideas();
+                Ok(json!({ "id": id, "plan": self.agent_plan_value() }))
+            }
+            "update_idea" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "An idea id is required.".to_string())?
+                    .to_string();
+                if !self.idea_board.nodes.contains_key(&id) {
+                    return Err("Idea not found.".into());
+                }
+                self.record_idea_history();
+                if let Some(title) = args.get("title").and_then(Value::as_str) {
+                    self.idea_board.rename(&id, title);
+                }
+                if let Some(note) = args.get("note").and_then(Value::as_str) {
+                    self.idea_board.set_note(&id, note);
+                }
+                if let Some(color) = args.get("color") {
+                    self.idea_board
+                        .set_color(&id, color.as_str().filter(|c| is_hex(c)));
+                }
+                if let Some(links) = args.get("links").and_then(Value::as_array) {
+                    for existing in self.idea_board.linked_ids(&id) {
+                        self.idea_board.remove_link(&id, &existing);
+                    }
+                    for link in links.iter().filter_map(Value::as_str) {
+                        if self.idea_board.nodes.contains_key(link) {
+                            self.idea_board.add_link(&id, link);
+                        }
+                    }
+                }
+                self.save_ideas();
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
+            "link_ideas" | "unlink_ideas" => {
+                let a = args
+                    .get("a")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Idea 'a' is required.".to_string())?;
+                let b = args
+                    .get("b")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Idea 'b' is required.".to_string())?;
+                if !self.idea_board.nodes.contains_key(a)
+                    || !self.idea_board.nodes.contains_key(b)
+                {
+                    return Err("One or both ideas were not found.".into());
+                }
+                self.record_idea_history();
+                let changed = if action == "link_ideas" {
+                    self.idea_board.add_link(a, b)
+                } else {
+                    self.idea_board.remove_link(a, b)
+                };
+                if changed {
+                    self.save_ideas();
+                }
+                Ok(json!({ "changed": changed, "plan": self.agent_plan_value() }))
+            }
+            "delete_idea" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "An idea id is required.".to_string())?;
+                if !self.idea_board.nodes.contains_key(id) {
+                    return Err("Idea not found.".into());
+                }
+                self.record_idea_history();
+                self.idea_board.delete_node(id);
+                self.save_ideas();
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
+            "replace_plan" => {
+                let input: AgentPlanInput = serde_json::from_value(args)
+                    .map_err(|e| format!("Invalid plan payload: {e}"))?;
+                let project = input
+                    .project
+                    .clone()
+                    .filter(|p| !p.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        self.board
+                            .node(&self.board.root_id)
+                            .map(|n| n.text.clone())
+                            .unwrap_or_else(|| "Project".into())
+                    });
+                let mut board = Board::empty(&project);
+                let root = board.root_id.clone();
+                let mut task_map = HashMap::new();
+                for task in &input.tasks {
+                    add_agent_task(&mut board, &root, task, &mut task_map);
+                }
+                let mut ideas = IdeaBoard::empty();
+                let mut idea_map: HashMap<String, String> = HashMap::new();
+                let mut built_ideas: Vec<(String, String)> = Vec::new();
+                for idea in &input.ideas {
+                    let id = ideas.create_node(&idea.title, 0.0, 0.0);
+                    if !idea.note.is_empty() {
+                        ideas.set_note(&id, &idea.note);
+                    }
+                    if let Some(color) = idea.color.as_deref().filter(|c| is_hex(c)) {
+                        ideas.set_color(&id, Some(color));
+                    }
+                    if let Some(key) = &idea.id {
+                        idea_map.insert(key.clone(), id.clone());
+                    }
+                    built_ideas.push((id, idea.id.clone().unwrap_or_default()));
+                }
+                for (generated, key) in &built_ideas {
+                    if let Some(idea) = input
+                        .ideas
+                        .iter()
+                        .find(|candidate| candidate.id.as_deref() == Some(key.as_str()))
+                    {
+                        for link in &idea.links {
+                            if let Some(target) = idea_map.get(link) {
+                                ideas.add_link(generated, target);
+                            }
+                        }
+                    }
+                }
+                self.record_task_history();
+                self.record_idea_history();
+                self.board = board;
+                self.idea_board = ideas;
+                self.selected = None;
+                self.editing = None;
+                self.idea_editing = None;
+                self.link_source = None;
+                self.needs_initial_layout = true;
+                self.ideas_need_layout = true;
+                self.fit_pending = true;
+                self.save_board();
+                self.save_ideas();
+                self.toast("Agent plan loaded");
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
+            "focus" => {
+                let kind = args.get("kind").and_then(Value::as_str).unwrap_or("task");
+                let id = args.get("id").and_then(Value::as_str);
+                match kind {
+                    "ideas" | "idea" => self.switch_workspace(Workspace::Ideas),
+                    _ => self.switch_workspace(Workspace::Tasks),
+                }
+                if let Some(id) = id {
+                    match self.workspace {
+                        Workspace::Tasks => {
+                            if self.board.nodes.contains_key(id) {
+                                self.selected = Some(id.to_string());
+                                self.center_node(id, None, None);
+                            }
+                        }
+                        Workspace::Ideas => {
+                            if self.idea_board.nodes.contains_key(id) {
+                                self.selected = Some(id.to_string());
+                                self.center_idea(id, None, None);
+                            }
+                        }
+                    }
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.request_repaint();
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
+            _ => Err(format!("Unknown Mindle command: {action}")),
+        }
+    }
+
+    fn agent_task_position(&self, parent: &str) -> (f32, f32) {
+        let Some(node) = self.board.node(parent) else {
+            return (0.0, 0.0);
+        };
+        let count = self.board.children_ids(parent).len() as f32;
+        (
+            node.x + NEW_W + H_GAP + 12.0,
+            node.y + count * (NEW_H + V_GAP),
+        )
+    }
+
+    fn agent_idea_position(&self) -> (f32, f32) {
+        if let Some(id) = self.selected.as_deref() {
+            if let Some(node) = self.idea_board.node(id) {
+                return (node.x + IDEA_WIDTH + 62.0, node.y + 10.0);
+            }
+        }
+        let count = self.idea_board.len() as f32;
+        (count * 24.0, count * 18.0)
+    }
+
+    fn show_agents_window(&mut self, ctx: &egui::Context, c: &Colors) {
+        if !self.agents_open {
+            return;
+        }
+        let mut open = self.agents_open;
+        let bridge_url = self
+            .bridge
+            .as_ref()
+            .map(|b| b.url().to_string())
+            .unwrap_or_else(|| "bridge unavailable".into());
+        let mcp_exe = mcp_exe_path();
+        let config = mcp_config_json(&mcp_exe);
+        let cli = format!("claude mcp add mindle -- \"{}\"", mcp_exe.display());
+        let opencode = serde_json::to_string_pretty(&json!({
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": {
+                "servers": {
+                    "mindle": {
+                        "type": "local",
+                        "command": [mcp_exe.display().to_string()],
+                        "protocol": "legacy"
+                    }
+                }
+            }
+        }))
+        .unwrap_or_default();
+        let quoted_path =
+            serde_json::to_string(&mcp_exe.display().to_string()).unwrap_or_else(|_| "\"\"".into());
+        let codex = format!("[mcp_servers.mindle]\ncommand = {quoted_path}\n");
+        egui::Window::new("Connect agent harnesses")
+            .id(Id::new("connect-agents"))
+            .open(&mut open)
+            .resizable(false)
+            .default_width(620.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("MCP over stdio · local-only bridge")
+                        .font(font(10.0, true))
+                        .color(c.muted),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Mindle exposes your current project to any MCP-capable agent harness. The bridge only listens on 127.0.0.1.",
+                    )
+                    .font(font(11.0, false))
+                    .color(c.ink_soft),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Bridge")
+                            .font(font(9.0, true))
+                            .color(c.muted),
+                    );
+                    ui.label(
+                        egui::RichText::new(&bridge_url)
+                            .font(font(10.0, false))
+                            .color(c.ink),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("MCP server")
+                            .font(font(9.0, true))
+                            .color(c.muted),
+                    );
+                    ui.label(
+                        egui::RichText::new(mcp_exe.display().to_string())
+                            .font(font(10.0, false))
+                            .color(c.ink),
+                    );
+                });
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Copy MCP config").clicked() {
+                        ctx.copy_text(config.clone());
+                        self.toast("MCP config copied");
+                    }
+                    if ui.button("Copy Claude Code command").clicked() {
+                        ctx.copy_text(cli.clone());
+                        self.toast("Claude Code command copied");
+                    }
+                    if ui.button("Open Mindle data folder").clicked() {
+                        open_app_folder();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Copy OpenCode config").clicked() {
+                        ctx.copy_text(opencode.clone());
+                        self.toast("OpenCode config copied");
+                    }
+                    if ui.button("Copy Codex config").clicked() {
+                        ctx.copy_text(codex.clone());
+                        self.toast("Codex config copied");
+                    }
+                });
+                ui.add_space(6.0);
+                let mut shown = config.clone();
+                ui.add(
+                    egui::TextEdit::multiline(&mut shown)
+                        .interactive(false)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(7)
+                        .font(font(9.5, false))
+                        .text_color(c.ink_soft),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Works with")
+                        .font(font(9.0, true))
+                        .color(c.muted),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Claude Desktop / Claude Code · Cursor · OpenCode · Codex · Windsurf · any MCP stdio client",
+                    )
+                    .font(font(10.0, false))
+                    .color(c.ink_soft),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Add the server, restart the harness, then ask it to read the Mindle plan or replace it with a project map. Tools: get_plan, set_project, add_task, update_task, add_idea, update_idea, link_ideas, replace_plan, focus.",
+                    )
+                    .font(font(9.5, false))
+                    .color(c.muted),
+                );
+            });
+        self.agents_open = open;
+    }
+
     fn show_idea_context_menu(&mut self, ctx: &egui::Context, c: &Colors) {
         let Some(state) = self.context_menu.clone() else {
             self.context_menu_rect = Rect::NOTHING;
@@ -5360,6 +5954,7 @@ impl eframe::App for MindleApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let colors = self.colors();
         self.ensure_theme(ctx, &colors);
+        self.pump_bridge(ctx);
 
         let top = self.show_topbar(ctx, &colors);
         if self.modal.is_none() && self.editing.is_none() && self.idea_editing.is_none() {
@@ -5393,6 +5988,7 @@ impl eframe::App for MindleApp {
 
         self.show_canvas(ctx, &colors);
         self.show_history_window(ctx, &colors);
+        self.show_agents_window(ctx, &colors);
         self.finish_frame(ctx);
     }
 }
@@ -5456,6 +6052,69 @@ fn app_dir() -> PathBuf {
         PathBuf::from(base).join("Mindle")
     } else {
         PathBuf::from(".mindle")
+    }
+}
+
+fn mcp_exe_path() -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("mindle-mcp.exe"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("target\\release\\mindle-mcp.exe"));
+        candidates.push(cwd.join("target\\debug\\mindle-mcp.exe"));
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from("mindle-mcp.exe"))
+}
+
+fn mcp_config_json(path: &PathBuf) -> String {
+    serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "mindle": {
+                "command": path.display().to_string()
+            }
+        }
+    }))
+    .unwrap_or_default()
+}
+
+fn open_app_folder() {
+    let path = app_dir();
+    let _ = std::fs::create_dir_all(&path);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(&path).spawn();
+    }
+}
+
+fn add_agent_task(
+    board: &mut Board,
+    parent: &str,
+    input: &AgentTaskInput,
+    map: &mut HashMap<String, String>,
+) {
+    let Some(id) = board.create_node(
+        parent,
+        &input.title,
+        input.color.as_deref().filter(|c| is_hex(c)),
+        0.0,
+        0.0,
+    ) else {
+        return;
+    };
+    if let Some(key) = &input.id {
+        map.insert(key.clone(), id.clone());
+    }
+    for child in &input.children {
+        add_agent_task(board, &id, child, map);
+    }
+    if input.done {
+        board.set_subtree_done(&id, true);
     }
 }
 

@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/hpa25/mindle/releases/latest">
-    <img src="https://img.shields.io/badge/Download_for_Windows-v1.1.0-ef6f5e?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Mindle for Windows">
+    <img src="https://img.shields.io/badge/Download_for_Windows-v1.2.0-ef6f5e?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Mindle for Windows">
   </a>
   <a href="https://hpa25.github.io/mindle/">
     <img src="https://img.shields.io/badge/Website-hpa25.github.io%2Fmindle-4f91d6?style=for-the-badge" alt="Mindle website">
@@ -30,7 +30,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/hpa25/mindle/releases/latest"><strong>Download</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/hpa25/mindle/releases/tag/v1.1.0"><strong>Release notes</strong></a>
+  <a href="https://github.com/hpa25/mindle/releases/tag/v1.2.0"><strong>Release notes</strong></a>
   &nbsp;·&nbsp;
   <a href="CHANGELOG.md"><strong>Changelog</strong></a>
 </p>
@@ -68,9 +68,9 @@ It is a single native Windows app — no account, no cloud, no browser engine, n
 
 | Build | Best for |
 | --- | --- |
-| **[Mindle-Setup-1.1.0.exe](https://github.com/hpa25/mindle/releases/download/v1.1.0/Mindle-Setup-1.1.0.exe)** | Normal install with Desktop and Start Menu shortcuts |
-| **[Mindle-1.1.0-portable.zip](https://github.com/hpa25/mindle/releases/download/v1.1.0/Mindle-1.1.0-portable.zip)** | No install; extract and run `Mindle.exe` |
-| **[SHA256SUMS.txt](https://github.com/hpa25/mindle/releases/download/v1.1.0/SHA256SUMS.txt)** | Verify your download |
+| **[Mindle-Setup-1.2.0.exe](https://github.com/hpa25/mindle/releases/download/v1.2.0/Mindle-Setup-1.2.0.exe)** | Normal install with Desktop and Start Menu shortcuts |
+| **[Mindle-1.2.0-portable.zip](https://github.com/hpa25/mindle/releases/download/v1.2.0/Mindle-1.2.0-portable.zip)** | No install; extract and run `Mindle.exe` |
+| **[SHA256SUMS.txt](https://github.com/hpa25/mindle/releases/download/v1.2.0/SHA256SUMS.txt)** | Verify your download |
 
 Windows 10 / 11, x64. Free. The installer is currently unsigned, so SmartScreen may
 ask for confirmation the first time you run it.
@@ -80,7 +80,7 @@ no download, no account.
 
 ## Install
 
-Run `Mindle-Setup-1.1.0.exe`. It installs for your Windows account at:
+Run `Mindle-Setup-1.2.0.exe`. It installs for your Windows account at:
 
 ```text
 %LOCALAPPDATA%\Programs\Mindle\Mindle.exe
@@ -130,12 +130,64 @@ window. The runtime window icon is loaded from `assets/mindle_icon.png`.
 
 Release artifacts are written to `release/`:
 
-- `Mindle-Setup-1.1.0.exe` — per-user Windows installer with uninstaller
-- `Mindle-1.1.0-portable.zip` — standalone executable, icon, and README
+- `Mindle-Setup-1.2.0.exe` — per-user Windows installer with uninstaller
+- `Mindle-1.2.0-portable.zip` — standalone executable, icon, MCP server, and README
 - `SHA256SUMS.txt` — checksums for the release files
 
 The installer keeps user boards in `%APPDATA%\Mindle`; uninstalling does not
 delete them.
+
+## Agent harnesses (MCP)
+
+Mindle runs a local, token-protected bridge and ships with `mindle-mcp.exe`, a stdio
+MCP server. Agents can read the current plan, add or update tasks and ideas, link
+ideas, replace the whole project map, and focus Mindle on a node.
+
+**Claude Desktop / Cursor**
+
+```json
+{
+  "mcpServers": {
+    "mindle": {
+      "command": "C:\\Users\\YOU\\AppData\\Local\\Programs\\Mindle\\mindle-mcp.exe"
+    }
+  }
+}
+```
+
+**Claude Code**
+
+```powershell
+claude mcp add mindle -- "C:\Users\YOU\AppData\Local\Programs\Mindle\mindle-mcp.exe"
+```
+
+**OpenCode**
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "mindle": {
+        "type": "local",
+        "command": ["C:\\Users\\YOU\\AppData\\Local\\Programs\\Mindle\\mindle-mcp.exe"],
+        "protocol": "legacy"
+      }
+    }
+  }
+}
+```
+
+**Codex**
+
+```toml
+[mcp_servers.mindle]
+command = "C:\\Users\\YOU\\AppData\\Local\\Programs\\Mindle\\mindle-mcp.exe"
+```
+
+Mindle must be open. The bridge only listens on `127.0.0.1`; the URL and a per-session
+token live in `%APPDATA%\Mindle\bridge.json`. See [`docs/MCP.md`](docs/MCP.md) for all
+tools, prompts, HTTP access and troubleshooting.
 
 ## Data and privacy
 

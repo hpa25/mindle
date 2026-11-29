@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 — 2026-11-29
+
+### Added
+
+- Local MCP bridge for Claude Code, Claude Desktop, Cursor, OpenCode, Codex and other agent harnesses
+- Bundled `mindle-mcp.exe` MCP server over stdio
+- Agent tools for reading the plan, adding/updating/deleting tasks and ideas, linking ideas, replacing the whole project map, renaming the project, and focusing the app
+- Token-protected loopback API at `127.0.0.1` with automatic token discovery for the MCP server
+- **Connect agent harnesses** panel with copy-ready configs for Claude/Cursor, Claude Code, OpenCode and Codex
+- `docs/MCP.md` setup and prompt guide
+
+### Changed
+
+- The app repaints at a low rate while the agent bridge is active
+- The MCP bridge is included in the installer and portable build
+
 ## 1.1.0 — 2026-11-29
 
 ### Added
