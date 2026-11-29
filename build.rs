@@ -5,7 +5,7 @@ fn main() {
         let mut res = winres::WindowsResource::new();
         res.set_icon("assets/mindle.ico");
         res.set("ProductName", "Mindle");
-        res.set("FileDescription", "Mindle - a calm to-do mindmap board");
+        res.set("FileDescription", "Mindle - a calm to-do mindmap and idea board");
         res.set("CompanyName", "Mindle");
         res.set("InternalName", "Mindle");
         res.set("OriginalFilename", "Mindle.exe");

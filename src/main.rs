@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod ideas;
 mod model;
 mod theme;
+mod versioning;
 
 use eframe::egui;
 

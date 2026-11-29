@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.0 — 2026-11-29
+
+### Added
+
+- Ideas workspace: freeform idea nodes with notes, colors and connections
+- Tasks / Ideas switcher in the top bar, with `Ctrl 1` and `Ctrl 2` shortcuts
+- Idea inspector for editing titles, notes, colors and linked ideas
+- Link mode: connect any two ideas, with visible connection lines
+- Idea search, arrow-key navigation, tidy layout, fit-to-screen and undo/redo
+- Version history panel with Git-backed snapshots and local snapshot fallback
+- Restore any snapshot; the current boards are kept in undo
+
+### Changed
+
+- Help card now covers both task and idea shortcuts
+- Workspace views, selections and history are kept separate
+
 ## 1.0.0 — 2026-11-27
 
 First public-ready release.

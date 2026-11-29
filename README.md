@@ -6,12 +6,12 @@
 
 <p align="center">
   <strong>A calmer way to get things done.</strong><br>
-  A local-first to-do mindmap for Windows, built in Rust.
+  A local-first to-do mindmap and idea board for Windows, built in Rust.
 </p>
 
 <p align="center">
   <a href="https://github.com/hpa25/mindle/releases/latest">
-    <img src="https://img.shields.io/badge/Download_for_Windows-v1.0.0-ef6f5e?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Mindle for Windows">
+    <img src="https://img.shields.io/badge/Download_for_Windows-v1.1.0-ef6f5e?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Mindle for Windows">
   </a>
   <a href="https://hpa25.github.io/mindle/">
     <img src="https://img.shields.io/badge/Website-hpa25.github.io%2Fmindle-4f91d6?style=for-the-badge" alt="Mindle website">
@@ -30,7 +30,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/hpa25/mindle/releases/latest"><strong>Download</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/hpa25/mindle/releases/tag/v1.0.0"><strong>Release notes</strong></a>
+  <a href="https://github.com/hpa25/mindle/releases/tag/v1.1.0"><strong>Release notes</strong></a>
   &nbsp;·&nbsp;
   <a href="CHANGELOG.md"><strong>Changelog</strong></a>
 </p>
@@ -40,17 +40,22 @@
 ## Why Mindle
 
 Most to-do apps give you a longer list. Mindle gives your work a shape. Start with
-one card, branch into subtasks, and watch progress roll back up the tree. It is a
-single native Windows app — no account, no cloud, no browser engine, no telemetry.
+one card, branch into subtasks, and watch progress roll back up the tree. When a
+thought is still fuzzy, switch to **Ideas** and grow a freeform map of nodes instead.
+It is a single native Windows app — no account, no cloud, no browser engine, no telemetry.
 
 ## Highlights
 
 - **A board that thinks in branches.** Drag cards anywhere, or press `L` and Mindle
   tidies the whole tree.
+- **An Ideas space for the fuzzy part.** Switch to Ideas for freeform idea nodes with
+  notes, colors and connections. No checkboxes, no progress — just thinking.
 - **Progress rolls up.** Check a subtask and its branch meter moves with it. Complete
   a parent to finish its whole subtree in one pass.
-- **Keyboard-first.** `Tab` adds a subtask, `Enter` adds a task, `F2` renames, arrows
-  move, `Ctrl K` searches. Right-click any card for actions.
+- **Keyboard-first.** `Tab` adds a subtask or connected idea, `Enter` adds a task or
+  free idea, `F2` renames, arrows move, `Ctrl K` searches. Right-click for actions.
+- **Version history.** Commit snapshots to a local Git timeline and restore any
+  version. If Git is not installed, Mindle falls back to local snapshots.
 - **Find anything fast.** Search dims the rest of the board and jumps between matches
   without losing your place.
 - **Yours, locally.** Boards autosave to your Windows profile as portable JSON.
@@ -63,9 +68,9 @@ single native Windows app — no account, no cloud, no browser engine, no teleme
 
 | Build | Best for |
 | --- | --- |
-| **[Mindle-Setup-1.0.0.exe](https://github.com/hpa25/mindle/releases/download/v1.0.0/Mindle-Setup-1.0.0.exe)** | Normal install with Desktop and Start Menu shortcuts |
-| **[Mindle-1.0.0-portable.zip](https://github.com/hpa25/mindle/releases/download/v1.0.0/Mindle-1.0.0-portable.zip)** | No install; extract and run `Mindle.exe` |
-| **[SHA256SUMS.txt](https://github.com/hpa25/mindle/releases/download/v1.0.0/SHA256SUMS.txt)** | Verify your download |
+| **[Mindle-Setup-1.1.0.exe](https://github.com/hpa25/mindle/releases/download/v1.1.0/Mindle-Setup-1.1.0.exe)** | Normal install with Desktop and Start Menu shortcuts |
+| **[Mindle-1.1.0-portable.zip](https://github.com/hpa25/mindle/releases/download/v1.1.0/Mindle-1.1.0-portable.zip)** | No install; extract and run `Mindle.exe` |
+| **[SHA256SUMS.txt](https://github.com/hpa25/mindle/releases/download/v1.1.0/SHA256SUMS.txt)** | Verify your download |
 
 Windows 10 / 11, x64. Free. The installer is currently unsigned, so SmartScreen may
 ask for confirmation the first time you run it.
@@ -75,7 +80,7 @@ no download, no account.
 
 ## Install
 
-Run `Mindle-Setup-1.0.0.exe`. It installs for your Windows account at:
+Run `Mindle-Setup-1.1.0.exe`. It installs for your Windows account at:
 
 ```text
 %LOCALAPPDATA%\Programs\Mindle\Mindle.exe
@@ -88,12 +93,15 @@ and your boards are kept in `%APPDATA%\Mindle` — uninstalling does not delete 
 
 | Action | Control |
 | --- | --- |
-| Rename card | `F2` or double-click |
+| Switch Tasks / Ideas | `Ctrl 1` / `Ctrl 2`, or the top-bar toggle |
+| Rename card / idea | `F2` or double-click |
 | Open card actions | Right-click a card |
-| Add a subtask | `Tab` |
-| Add a task at the same level | `Enter` |
-| Check / uncheck | `Space` or the card checkbox |
-| Delete card | `Delete` / `Backspace` |
+| Add a subtask / connected idea | `Tab` |
+| Add a task / free idea | `Enter` |
+| Connect two ideas | **Link** on the idea dock, or right-click → Connect |
+| Edit an idea note | Select it and use the Idea details panel |
+| Check / uncheck a task | `Space` or the card checkbox |
+| Delete card / idea | `Delete` / `Backspace` |
 | Move selection | Arrow keys |
 | Pan | Drag empty canvas |
 | Zoom | Mouse wheel / pinch, or the bottom-right controls |
@@ -101,7 +109,8 @@ and your boards are kept in `%APPDATA%\Mindle` — uninstalling does not delete 
 | Fit board | `F` |
 | Search | `Ctrl K` |
 | Undo / redo | `Ctrl Z` / `Ctrl Shift Z` |
-| Add a task anywhere | Double-click empty canvas |
+| Add a task or idea anywhere | Double-click empty canvas |
+| Version history | Menu → Version history… |
 | All shortcuts | `?` or the menu |
 
 ## Build
@@ -121,21 +130,28 @@ window. The runtime window icon is loaded from `assets/mindle_icon.png`.
 
 Release artifacts are written to `release/`:
 
-- `Mindle-Setup-1.0.0.exe` — per-user Windows installer with uninstaller
-- `Mindle-1.0.0-portable.zip` — standalone executable, icon, and README
+- `Mindle-Setup-1.1.0.exe` — per-user Windows installer with uninstaller
+- `Mindle-1.1.0-portable.zip` — standalone executable, icon, and README
 - `SHA256SUMS.txt` — checksums for the release files
+
+The installer keeps user boards in `%APPDATA%\Mindle`; uninstalling does not
+delete them.
 
 ## Data and privacy
 
-The board and preferences are stored locally:
+The board, ideas and preferences are stored locally:
 
 ```text
 %APPDATA%\Mindle\board.json
+%APPDATA%\Mindle\ideas.json
 %APPDATA%\Mindle\settings.json
+%APPDATA%\Mindle\versions\    (Git snapshot repository)
+%APPDATA%\Mindle\snapshots\   (fallback snapshots, if Git is unavailable)
 ```
 
-Use **Export board...** in the app menu for a portable JSON backup, or **Import
-board...** to restore or move a board between machines. The JSON is compatible with
+Use **Export board...** or **Export ideas...** in the app menu for a portable JSON
+backup, or **Import board...** / **Import ideas...** to restore or move a board
+between machines. The task JSON is compatible with
 [the browser demo](https://hpa25.github.io/mindle/demo.html). Nothing is uploaded.
 
 ## Design

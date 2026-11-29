@@ -1,11 +1,13 @@
+use crate::ideas::{IdeaBoard, IdeaSaveFile, IDEA_BASE_HEIGHT, IDEA_WIDTH};
 use crate::model::{clamp, clean_text, Board, SaveFile, ViewData, PALETTE};
 use crate::theme::{self, alpha, font, hex, mix, scale_alpha, Colors, Icon};
+use crate::versioning::{self, VersionEntry, VersionStatus};
 use eframe::egui::{
     self, Align2, Color32, Id, Key, Margin, Modifiers, Order, PointerButton, Pos2, Rect, Rounding,
     Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,13 @@ const HEADER_H: f32 = 64.0;
 const NEW_W: f32 = 190.0;
 const NEW_H: f32 = 58.0;
 const SEARCH_ID: &str = "mindle-search";
+const IDEA_INSPECTOR_W: f32 = 286.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Workspace {
+    Tasks,
+    Ideas,
+}
 
 #[derive(Clone, Copy, Debug)]
 struct View {
@@ -85,6 +94,7 @@ impl Default for Settings {
 struct DockClick {
     child: bool,
     sibling: bool,
+    link: bool,
     rename: bool,
     color: bool,
     delete: bool,
@@ -95,6 +105,7 @@ impl Default for DockClick {
         Self {
             child: false,
             sibling: false,
+            link: false,
             rename: false,
             color: false,
             delete: false,
@@ -109,6 +120,12 @@ struct HitTest {
     add: Option<String>,
 }
 
+#[derive(Default)]
+struct IdeaHitTest {
+    body: Option<String>,
+    link: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct TopbarClick {
     undo: bool,
@@ -116,12 +133,36 @@ struct TopbarClick {
     tidy: bool,
     theme: bool,
     menu: bool,
+    workspace: Option<Workspace>,
+}
+
+#[derive(Clone, Debug)]
+enum HistoryAction {
+    Commit,
+    Refresh,
+    OpenFolder,
+    Restore(VersionEntry),
 }
 
 pub struct MindleApp {
     board: Board,
     history: Vec<Board>,
     future: Vec<Board>,
+    idea_board: IdeaBoard,
+    idea_history: Vec<IdeaBoard>,
+    idea_future: Vec<IdeaBoard>,
+    workspace: Workspace,
+    task_view: View,
+    idea_view: View,
+    startup_idea_view: Option<ViewData>,
+    ideas_need_layout: bool,
+    idea_sizes: HashMap<String, Vec2>,
+    idea_hovered: Option<String>,
+    idea_editing: Option<EditState>,
+    idea_edit_rect: Rect,
+    link_source: Option<String>,
+    history_open: bool,
+    history_status: Option<VersionStatus>,
     selected: Option<String>,
     editing: Option<EditState>,
     view: View,
@@ -176,6 +217,7 @@ impl MindleApp {
 
         let brand = load_brand_texture(&cc.egui_ctx);
         let loaded = load_board_from_disk();
+        let loaded_ideas = load_ideas_from_disk();
         let mut toast = None;
         let mut startup_error = None;
         let mut board = Board::seed();
@@ -194,10 +236,50 @@ impl MindleApp {
             }
         }
 
+        let mut idea_board = IdeaBoard::seed();
+        let mut startup_idea_view = None;
+        let mut ideas_need_layout = true;
+        match loaded_ideas {
+            Ok(Some((saved, view, all_at_origin))) => {
+                idea_board = saved;
+                startup_idea_view = view;
+                ideas_need_layout = all_at_origin;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let message = match startup_error {
+                    Some(existing) => format!("{existing} {err}"),
+                    None => err,
+                };
+                startup_error = Some(message);
+            }
+        }
+
         let mut app = Self {
             board,
             history: Vec::new(),
             future: Vec::new(),
+            idea_board,
+            idea_history: Vec::new(),
+            idea_future: Vec::new(),
+            workspace: Workspace::Tasks,
+            task_view: View {
+                pan: Vec2::ZERO,
+                zoom: 1.0,
+            },
+            idea_view: View {
+                pan: Vec2::ZERO,
+                zoom: 1.0,
+            },
+            startup_idea_view,
+            ideas_need_layout,
+            idea_sizes: HashMap::new(),
+            idea_hovered: None,
+            idea_editing: None,
+            idea_edit_rect: Rect::NOTHING,
+            link_source: None,
+            history_open: false,
+            history_status: None,
             selected: None,
             editing: None,
             view: View {
@@ -280,10 +362,28 @@ impl MindleApp {
     }
 
     fn view_data(&self) -> ViewData {
+        let view = if self.workspace == Workspace::Tasks {
+            self.view
+        } else {
+            self.task_view
+        };
         ViewData {
-            x: self.view.pan.x,
-            y: self.view.pan.y,
-            scale: self.view.zoom,
+            x: view.pan.x,
+            y: view.pan.y,
+            scale: view.zoom,
+        }
+    }
+
+    fn idea_view_data(&self) -> ViewData {
+        let view = if self.workspace == Workspace::Ideas {
+            self.view
+        } else {
+            self.idea_view
+        };
+        ViewData {
+            x: view.pan.x,
+            y: view.pan.y,
+            scale: view.zoom,
         }
     }
 
@@ -303,6 +403,24 @@ impl MindleApp {
                 }
             }
             Err(err) => self.toast(format!("Could not serialize the board: {err}")),
+        }
+    }
+
+    fn save_ideas(&mut self) {
+        match self.idea_board.to_json(Some(self.idea_view_data())) {
+            Ok(json) => {
+                let path = ideas_path();
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(err) = std::fs::write(&path, json) {
+                    self.toast(format!("Could not save ideas: {err}"));
+                } else {
+                    self.view_saved_at = Instant::now();
+                    self.view_dirty = false;
+                }
+            }
+            Err(err) => self.toast(format!("Could not serialize ideas: {err}")),
         }
     }
 
@@ -333,77 +451,166 @@ impl MindleApp {
     }
 
     fn record_history(&mut self) {
-        self.history.push(self.board.clone());
-        if self.history.len() > 80 {
-            self.history.remove(0);
+        match self.workspace {
+            Workspace::Tasks => {
+                self.history.push(self.board.clone());
+                if self.history.len() > 80 {
+                    self.history.remove(0);
+                }
+                self.future.clear();
+            }
+            Workspace::Ideas => {
+                self.idea_history.push(self.idea_board.clone());
+                if self.idea_history.len() > 80 {
+                    self.idea_history.remove(0);
+                }
+                self.idea_future.clear();
+            }
         }
-        self.future.clear();
     }
 
     fn undo(&mut self) {
-        if self.history.is_empty() {
-            return;
-        }
-        self.commit_edit(false);
-        let previous = self.history.pop().unwrap();
-        self.future.push(self.board.clone());
-        self.board = previous;
-        if let Some(id) = &self.selected {
-            if !self.board.nodes.contains_key(id) {
-                self.selected = None;
+        match self.workspace {
+            Workspace::Tasks => {
+                if self.history.is_empty() {
+                    return;
+                }
+                self.commit_edit(false);
+                let previous = self.history.pop().unwrap();
+                self.future.push(self.board.clone());
+                self.board = previous;
+                if let Some(id) = &self.selected {
+                    if !self.board.nodes.contains_key(id) {
+                        self.selected = None;
+                    }
+                }
+                self.editing = None;
+                self.save_board();
+            }
+            Workspace::Ideas => {
+                if self.idea_history.is_empty() {
+                    return;
+                }
+                self.commit_idea_edit(false);
+                let previous = self.idea_history.pop().unwrap();
+                self.idea_future.push(self.idea_board.clone());
+                self.idea_board = previous;
+                if let Some(id) = &self.selected {
+                    if !self.idea_board.nodes.contains_key(id) {
+                        self.selected = None;
+                    }
+                }
+                self.idea_editing = None;
+                self.link_source = None;
+                self.save_ideas();
             }
         }
-        self.editing = None;
-        self.save_board();
     }
 
     fn redo(&mut self) {
-        if self.future.is_empty() {
-            return;
-        }
-        self.commit_edit(false);
-        let next = self.future.pop().unwrap();
-        self.history.push(self.board.clone());
-        self.board = next;
-        if let Some(id) = &self.selected {
-            if !self.board.nodes.contains_key(id) {
-                self.selected = None;
+        match self.workspace {
+            Workspace::Tasks => {
+                if self.future.is_empty() {
+                    return;
+                }
+                self.commit_edit(false);
+                let next = self.future.pop().unwrap();
+                self.history.push(self.board.clone());
+                self.board = next;
+                if let Some(id) = &self.selected {
+                    if !self.board.nodes.contains_key(id) {
+                        self.selected = None;
+                    }
+                }
+                self.editing = None;
+                self.save_board();
+            }
+            Workspace::Ideas => {
+                if self.idea_future.is_empty() {
+                    return;
+                }
+                self.commit_idea_edit(false);
+                let next = self.idea_future.pop().unwrap();
+                self.idea_history.push(self.idea_board.clone());
+                self.idea_board = next;
+                if let Some(id) = &self.selected {
+                    if !self.idea_board.nodes.contains_key(id) {
+                        self.selected = None;
+                    }
+                }
+                self.idea_editing = None;
+                self.link_source = None;
+                self.save_ideas();
             }
         }
-        self.editing = None;
-        self.save_board();
     }
 
     fn refresh_search(&mut self) {
-        if self.search == self.last_search {
+        let marker = if self.workspace == Workspace::Ideas {
+            "ideas:"
+        } else {
+            "tasks:"
+        };
+        let cache_key = format!("{marker}{}", self.search);
+        if cache_key == self.last_search {
             return;
         }
-        self.last_search = self.search.clone();
+        self.last_search = cache_key;
         let query = self.search.trim().to_lowercase();
         self.search_hits = if query.is_empty() {
             Vec::new()
         } else {
-            let mut hits: Vec<String> = self
-                .board
-                .nodes
-                .values()
-                .filter(|node| node.text.to_lowercase().contains(&query))
-                .map(|node| node.id.clone())
-                .collect();
-            hits.sort_by(|a, b| {
-                let ta = self
-                    .board
-                    .node(a)
-                    .map(|n| n.text.to_lowercase())
-                    .unwrap_or_default();
-                let tb = self
-                    .board
-                    .node(b)
-                    .map(|n| n.text.to_lowercase())
-                    .unwrap_or_default();
-                ta.cmp(&tb)
-            });
-            hits
+            match self.workspace {
+                Workspace::Tasks => {
+                    let mut hits: Vec<String> = self
+                        .board
+                        .nodes
+                        .values()
+                        .filter(|node| node.text.to_lowercase().contains(&query))
+                        .map(|node| node.id.clone())
+                        .collect();
+                    hits.sort_by(|a, b| {
+                        let ta = self
+                            .board
+                            .node(a)
+                            .map(|n| n.text.to_lowercase())
+                            .unwrap_or_default();
+                        let tb = self
+                            .board
+                            .node(b)
+                            .map(|n| n.text.to_lowercase())
+                            .unwrap_or_default();
+                        ta.cmp(&tb)
+                    });
+                    hits
+                }
+                Workspace::Ideas => {
+                    let mut hits: Vec<String> = self
+                        .idea_board
+                        .nodes
+                        .values()
+                        .filter(|node| {
+                            node.text.to_lowercase().contains(&query)
+                                || node.note.to_lowercase().contains(&query)
+                        })
+                        .map(|node| node.id.clone())
+                        .collect();
+                    hits.sort_by(|a, b| {
+                        let ta = self
+                            .idea_board
+                            .node(a)
+                            .map(|n| n.text.to_lowercase())
+                            .unwrap_or_default();
+                        let tb = self
+                            .idea_board
+                            .node(b)
+                            .map(|n| n.text.to_lowercase())
+                            .unwrap_or_default();
+                        ta.cmp(&tb)
+                    });
+                    hits
+                }
+            }
         };
     }
 
@@ -422,7 +629,10 @@ impl MindleApp {
         let next = current.map(|i| (i + 1) % self.search_hits.len()).unwrap_or(0);
         let id = self.search_hits[next].clone();
         self.selected = Some(id.clone());
-        self.center_node(&id, None, None);
+        match self.workspace {
+            Workspace::Tasks => self.center_node(&id, None, None),
+            Workspace::Ideas => self.center_idea(&id, None, None),
+        }
     }
 
     fn clear_search(&mut self, blur: bool, ctx: &egui::Context) {
@@ -637,9 +847,20 @@ impl MindleApp {
             }
             return;
         }
+        if self.history_open {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                self.history_open = false;
+            }
+            return;
+        }
 
         if self.editing.is_some() {
             self.handle_edit_keys(ctx);
+            return;
+        }
+        if self.idea_editing.is_some() {
+            self.handle_idea_edit_keys(ctx);
             return;
         }
 
@@ -657,6 +878,11 @@ impl MindleApp {
         }
 
         if ctx.wants_keyboard_input() {
+            return;
+        }
+
+        if self.workspace == Workspace::Ideas {
+            self.handle_idea_shortcuts(ctx);
             return;
         }
 
@@ -680,6 +906,16 @@ impl MindleApp {
             if ctx.input(|i| i.key_pressed(Key::K)) {
                 ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K));
                 self.focus_search = true;
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num1)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num1));
+                self.switch_workspace(Workspace::Tasks);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num2)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num2));
+                self.switch_workspace(Workspace::Ideas);
                 return;
             }
             return;
@@ -816,7 +1052,7 @@ impl MindleApp {
     }
 
     fn handle_canvas_input(&mut self, ctx: &egui::Context) {
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.history_open {
             return;
         }
         let pointer = ctx.input(|i| i.pointer.interact_pos());
@@ -1590,13 +1826,79 @@ impl MindleApp {
                 painter.text(
                     Pos2::new(icon_rect.right() + 11.0, rect.top() + 41.0),
                     Align2::LEFT_CENTER,
-                    "TO-DO MINDMAP",
+                    if self.workspace == Workspace::Ideas {
+                        "IDEA MINDMAP"
+                    } else {
+                        "TO-DO MINDMAP"
+                    },
                     font(8.5, true),
                     c.muted,
                 );
 
+                // Workspace switcher.
+                let switch_rect = Rect::from_min_size(
+                    Pos2::new(rect.left() + 174.0, rect.top() + 15.0),
+                    Vec2::new(158.0, 34.0),
+                );
+                painter.rect_filled(switch_rect, Rounding::same(10.0), c.card);
+                painter.rect_stroke(
+                    switch_rect,
+                    Rounding::same(10.0),
+                    Stroke::new(1.0_f32, c.line),
+                );
+                let half = switch_rect.width() * 0.5;
+                for (index, (label, workspace)) in [
+                    ("Tasks", Workspace::Tasks),
+                    ("Ideas", Workspace::Ideas),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let tab_rect = Rect::from_min_size(
+                        Pos2::new(switch_rect.left() + half * index as f32, switch_rect.top()),
+                        Vec2::new(half, switch_rect.height()),
+                    );
+                    let selected = self.workspace == *workspace;
+                    let response = if interactive {
+                        ui.interact(
+                            tab_rect,
+                            Id::new(("workspace-tab", index)),
+                            Sense::click(),
+                        )
+                    } else {
+                        ui.interact(
+                            tab_rect,
+                            Id::new(("workspace-tab-disabled", index)),
+                            Sense::hover(),
+                        )
+                    };
+                    if selected {
+                        painter.rect_filled(
+                            tab_rect.shrink(3.0),
+                            Rounding::same(8.0),
+                            c.ink,
+                        );
+                    } else if response.hovered() {
+                        painter.rect_filled(
+                            tab_rect.shrink(3.0),
+                            Rounding::same(8.0),
+                            c.hover,
+                        );
+                    }
+                    painter.text(
+                        tab_rect.center(),
+                        Align2::CENTER_CENTER,
+                        *label,
+                        font(11.0, selected),
+                        if selected { c.bg } else { c.muted },
+                    );
+                    if response.clicked() && !selected {
+                        click.workspace = Some(*workspace);
+                    }
+                }
+
                 // Search field.
-                let search_w = (rect.width() - 500.0).clamp(260.0, 420.0);
+                let search_w = (rect.width() - 700.0).clamp(240.0, 400.0);
                 let search_rect = Rect::from_center_size(
                     Pos2::new(rect.center().x, rect.top() + 32.0),
                     Vec2::new(search_w, 38.0),
@@ -1644,7 +1946,11 @@ impl MindleApp {
                             .frame(false)
                             .font(font(13.0, false))
                             .text_color(c.ink)
-                            .hint_text("Find a task...")
+                            .hint_text(if self.workspace == Workspace::Ideas {
+                                "Find an idea..."
+                            } else {
+                                "Find a task..."
+                            })
                             .margin(Vec2::new(0.0, 1.0)),
                     );
                     if self.focus_search {
@@ -1659,7 +1965,11 @@ impl MindleApp {
                     self.search_focused = response.has_focus();
                 } else {
                     let text = if self.search.is_empty() {
-                        "Find a task...".to_string()
+                        if self.workspace == Workspace::Ideas {
+                            "Find an idea...".to_string()
+                        } else {
+                            "Find a task...".to_string()
+                        }
                     } else {
                         self.search.clone()
                     };
@@ -1744,10 +2054,10 @@ impl MindleApp {
                 self.menu_btn_rect = menu_rect;
 
                 if interactive {
-                    if top_action(ui, undo_rect, "undo-action", Icon::Undo, !self.history.is_empty(), c, "Undo (Ctrl Z)") {
+                    if top_action(ui, undo_rect, "undo-action", Icon::Undo, self.can_undo(), c, "Undo (Ctrl Z)") {
                         click.undo = true;
                     }
-                    if top_action(ui, redo_rect, "redo-action", Icon::Redo, !self.future.is_empty(), c, "Redo (Ctrl Shift Z)") {
+                    if top_action(ui, redo_rect, "redo-action", Icon::Redo, self.can_redo(), c, "Redo (Ctrl Shift Z)") {
                         click.redo = true;
                     }
                     painter.line_segment(
@@ -1802,6 +2112,10 @@ impl MindleApp {
     }
 
     fn show_canvas(&mut self, ctx: &egui::Context, c: &Colors) {
+        if self.workspace == Workspace::Ideas {
+            self.show_idea_canvas(ctx, c);
+            return;
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(c.bg))
             .show(ctx, |ui| {
@@ -1882,7 +2196,7 @@ impl MindleApp {
     }
 
     fn close_popups_on_press(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.pointer.any_pressed()) || self.modal.is_some() {
+        if !ctx.input(|i| i.pointer.any_pressed()) || self.modal.is_some() || self.history_open {
             return;
         }
         let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) else {
@@ -1906,7 +2220,7 @@ impl MindleApp {
     }
 
     fn handle_context_menu_open(&mut self, ctx: &egui::Context) {
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.history_open {
             return;
         }
         if !ctx.input(|i| i.pointer.secondary_clicked()) {
@@ -1918,7 +2232,11 @@ impl MindleApp {
         if !self.canvas_rect.contains(pos) || self.popup_rects_contain(pos) {
             return;
         }
-        if let Some(id) = self.hit_test(pos).body {
+        let hit = match self.workspace {
+            Workspace::Tasks => self.hit_test(pos).body,
+            Workspace::Ideas => self.idea_hit_test(pos).body,
+        };
+        if let Some(id) = hit {
             self.selected = Some(id.clone());
             self.context_menu = Some(ContextMenuState { id, pos });
             self.menu_open = false;
@@ -2420,8 +2738,13 @@ impl MindleApp {
         let mut click_fit = false;
         let mut click_reset = false;
         let mut rect = Rect::NOTHING;
+        let anchor = if self.workspace == Workspace::Ideas {
+            Vec2::new(-(IDEA_INSPECTOR_W + 14.0), -22.0)
+        } else {
+            Vec2::new(-22.0, -22.0)
+        };
         egui::Area::new(Id::new("zoom"))
-            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-22.0, -22.0))
+            .anchor(Align2::RIGHT_BOTTOM, anchor)
             .order(Order::Foreground)
             .show(ctx, |ui| {
                 let frame = egui::Frame::none()
@@ -2468,7 +2791,10 @@ impl MindleApp {
             self.zoom_around(self.canvas_rect.center(), 1.2);
         }
         if click_fit {
-            self.fit_view();
+            match self.workspace {
+                Workspace::Tasks => self.fit_view(),
+                Workspace::Ideas => self.fit_idea_view(),
+            }
         }
         if click_reset {
             self.zoom_around(self.canvas_rect.center(), 1.0 / self.view.zoom);
@@ -2672,13 +2998,34 @@ impl MindleApp {
                     })
                     .show(ui, |ui| {
                         ui.set_width(230.0);
-                        menu_item(ui, c, Icon::Layout, "Tidy layout", Some("L"), false, &mut action, "tidy");
-                        menu_item(ui, c, Icon::Download, "Export board...", None, false, &mut action, "export");
-                        menu_item(ui, c, Icon::Upload, "Import board...", None, false, &mut action, "import");
+                        menu_item(
+                            ui,
+                            c,
+                            Icon::Layout,
+                            if self.workspace == Workspace::Ideas { "Tidy ideas" } else { "Tidy layout" },
+                            Some("L"),
+                            false,
+                            &mut action,
+                            "tidy",
+                        );
+                        menu_item(ui, c, Icon::Branch, "Version history...", None, false, &mut action, "history");
+                        menu_separator(ui, c);
+                        if self.workspace == Workspace::Ideas {
+                            menu_item(ui, c, Icon::Download, "Export ideas...", None, false, &mut action, "export-ideas");
+                            menu_item(ui, c, Icon::Upload, "Import ideas...", None, false, &mut action, "import-ideas");
+                        } else {
+                            menu_item(ui, c, Icon::Download, "Export board...", None, false, &mut action, "export");
+                            menu_item(ui, c, Icon::Upload, "Import board...", None, false, &mut action, "import");
+                        }
                         menu_separator(ui, c);
                         menu_item(ui, c, Icon::Keyboard, "Keyboard shortcuts", Some("?"), false, &mut action, "help");
-                        menu_item(ui, c, Icon::Sparkle, "Load starter board", None, false, &mut action, "starter");
-                        menu_item(ui, c, Icon::Trash, "Clear board", None, true, &mut action, "clear");
+                        if self.workspace == Workspace::Ideas {
+                            menu_item(ui, c, Icon::Sparkle, "Load starter ideas", None, false, &mut action, "starter-ideas");
+                            menu_item(ui, c, Icon::Trash, "Clear ideas", None, true, &mut action, "clear-ideas");
+                        } else {
+                            menu_item(ui, c, Icon::Sparkle, "Load starter board", None, false, &mut action, "starter");
+                            menu_item(ui, c, Icon::Trash, "Clear board", None, true, &mut action, "clear");
+                        }
                         ui.add_space(2.0);
                         ui.painter().line_segment(
                             [Pos2::new(ui.min_rect().left() + 4.0, ui.cursor().top() + 2.0), Pos2::new(ui.min_rect().right() - 4.0, ui.cursor().top() + 2.0)],
@@ -2708,12 +3055,20 @@ impl MindleApp {
         if let Some(action) = action {
             self.menu_open = false;
             match action {
-                "tidy" => self.tidy_board(),
+                "tidy" => match self.workspace {
+                    Workspace::Tasks => self.tidy_board(),
+                    Workspace::Ideas => self.tidy_ideas(),
+                },
+                "history" => self.open_history(),
                 "export" => self.export_board(),
                 "import" => self.import_board(),
+                "export-ideas" => self.export_ideas(),
+                "import-ideas" => self.import_ideas(),
                 "help" => self.open_modal(ModalKind::Help, ctx),
                 "starter" => self.open_modal(ModalKind::Starter, ctx),
+                "starter-ideas" => self.load_starter_ideas(),
                 "clear" => self.open_modal(ModalKind::Clear, ctx),
+                "clear-ideas" => self.clear_ideas(),
                 _ => {}
             }
         }
@@ -2749,11 +3104,18 @@ impl MindleApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            let current = self
-                                .selected
-                                .as_deref()
-                                .and_then(|id| self.board.node(id))
-                                .and_then(|n| n.color.clone());
+                            let current = match self.workspace {
+                                Workspace::Tasks => self
+                                    .selected
+                                    .as_deref()
+                                    .and_then(|id| self.board.node(id))
+                                    .and_then(|n| n.color.clone()),
+                                Workspace::Ideas => self
+                                    .selected
+                                    .as_deref()
+                                    .and_then(|id| self.idea_board.node(id))
+                                    .and_then(|n| n.color.clone()),
+                            };
                             let inherit = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                             let hovered = inherit.1.hovered();
                             let painter = ui.painter();
@@ -2793,17 +3155,33 @@ impl MindleApp {
         if let Some(color) = selected_color {
             self.color_open = false;
             if let Some(id) = self.selected.clone() {
-                let current = self.board.node(&id).and_then(|n| n.color.clone());
-                if current != color {
-                    self.record_history();
-                    self.board.set_color(&id, color.as_deref());
-                    self.save_board();
+                match self.workspace {
+                    Workspace::Tasks => {
+                        let current = self.board.node(&id).and_then(|n| n.color.clone());
+                        if current != color {
+                            self.record_history();
+                            self.board.set_color(&id, color.as_deref());
+                            self.save_board();
+                        }
+                    }
+                    Workspace::Ideas => {
+                        let current = self.idea_board.node(&id).and_then(|n| n.color.clone());
+                        if current != color {
+                            self.record_history();
+                            self.idea_board.set_color(&id, color.as_deref());
+                            self.save_ideas();
+                        }
+                    }
                 }
             }
         }
     }
 
     fn show_context_menu(&mut self, ctx: &egui::Context, c: &Colors) {
+        if self.workspace == Workspace::Ideas {
+            self.show_idea_context_menu(ctx, c);
+            return;
+        }
         let Some(state) = self.context_menu.clone() else {
             self.context_menu_rect = Rect::NOTHING;
             return;
@@ -3126,27 +3504,27 @@ impl MindleApp {
         );
         let sections: &[(&str, &[(&str, &str)])] = &[
             (
-                "CARDS",
+                "TASKS & IDEAS",
                 &[
-                    ("Rename selected card", "F2 / double-click"),
-                    ("Open card actions", "Right-click"),
-                    ("Add a subtask", "Tab"),
-                    ("Add a task at the same level", "Enter"),
-                    ("Check / uncheck a card", "Space"),
-                    ("Delete selected card", "Delete / Backspace"),
+                    ("Rename selected", "F2 / double-click"),
+                    ("Add subtask / connected idea", "Tab"),
+                    ("Add task / free idea", "Enter"),
+                    ("Check / uncheck a task", "Space"),
+                    ("Connect two ideas", "Link button"),
+                    ("Delete selected", "Delete / Backspace"),
                     ("Move selection", "Arrow keys"),
                 ],
             ),
             (
                 "BOARD & VIEW",
                 &[
-                    ("Pan the board", "Drag empty space"),
+                    ("Pan the canvas", "Drag empty space"),
                     ("Zoom", "Scroll / pinch"),
-                    ("Tidy the branches", "L"),
-                    ("Fit board to screen", "F"),
-                    ("Search cards", "Ctrl K"),
+                    ("Tidy the canvas", "L"),
+                    ("Fit canvas to screen", "F"),
+                    ("Search cards or ideas", "Ctrl K"),
                     ("Undo / redo", "Ctrl Z / Ctrl Shift Z"),
-                    ("Add a task anywhere", "Double-click canvas"),
+                    ("Switch Tasks / Ideas", "Ctrl 1 / Ctrl 2"),
                 ],
             ),
         ];
@@ -3199,10 +3577,1781 @@ impl MindleApp {
     fn finish_frame(&mut self, ctx: &egui::Context) {
         self.refresh_search();
         if self.view_dirty && self.view_saved_at.elapsed() > Duration::from_millis(600) {
-            self.save_board();
+            match self.workspace {
+                Workspace::Tasks => self.save_board(),
+                Workspace::Ideas => self.save_ideas(),
+            }
         }
         if self.toast.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+}
+
+impl MindleApp {
+    fn switch_workspace(&mut self, workspace: Workspace) {
+        if self.workspace == workspace {
+            return;
+        }
+        match self.workspace {
+            Workspace::Tasks => self.task_view = self.view,
+            Workspace::Ideas => self.idea_view = self.view,
+        }
+        self.workspace = workspace;
+        self.view = match workspace {
+            Workspace::Tasks => self.task_view,
+            Workspace::Ideas => self.idea_view,
+        };
+        self.selected = None;
+        self.hovered_node = None;
+        self.idea_hovered = None;
+        self.editing = None;
+        self.idea_editing = None;
+        self.link_source = None;
+        self.context_menu = None;
+        self.color_open = false;
+        self.menu_open = false;
+        self.search_hits.clear();
+        self.last_search.clear();
+        self.refresh_search();
+        if workspace == Workspace::Ideas
+            && self.startup_idea_view.is_none()
+            && self.ideas_need_layout
+        {
+            self.fit_pending = true;
+        }
+        self.save_board();
+        self.save_ideas();
+    }
+
+    fn can_undo(&self) -> bool {
+        match self.workspace {
+            Workspace::Tasks => !self.history.is_empty(),
+            Workspace::Ideas => !self.idea_history.is_empty(),
+        }
+    }
+
+    fn can_redo(&self) -> bool {
+        match self.workspace {
+            Workspace::Tasks => !self.future.is_empty(),
+            Workspace::Ideas => !self.idea_future.is_empty(),
+        }
+    }
+
+    fn add_idea(&mut self, linked_to: Option<&str>, at: Option<Pos2>) {
+        self.commit_idea_edit(false);
+        let world = at.unwrap_or_else(|| {
+            if let Some(parent) = linked_to {
+                if let Some(node) = self.idea_board.node(parent) {
+                    return Pos2::new(node.x + IDEA_WIDTH + 92.0, node.y + 8.0);
+                }
+            }
+            if let Some(selected) = self.selected.as_deref() {
+                if let Some(node) = self.idea_board.node(selected) {
+                    return Pos2::new(node.x, node.y + 156.0);
+                }
+            }
+            self.screen_to_world(self.canvas_rect.center())
+        });
+        self.record_history();
+        let id = self.idea_board.create_node("New idea", world.x, world.y);
+        if let Some(parent) = linked_to {
+            self.idea_board.add_link(parent, &id);
+        }
+        self.selected = Some(id.clone());
+        self.idea_editing = Some(EditState {
+            id: id.clone(),
+            buffer: "New idea".into(),
+            original: "New idea".into(),
+            is_new: true,
+            focus_requested: true,
+        });
+        self.save_ideas();
+        self.reveal_idea(&id);
+    }
+
+    fn delete_selected_idea(&mut self) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if !self.idea_board.nodes.contains_key(&id) {
+            self.selected = None;
+            return;
+        }
+        self.record_history();
+        self.idea_board.delete_node(&id);
+        self.selected = None;
+        self.idea_editing = None;
+        self.link_source = None;
+        self.save_ideas();
+        self.toast("Idea deleted");
+    }
+
+    fn start_idea_edit(&mut self, id: &str) {
+        let Some(node) = self.idea_board.node(id) else {
+            return;
+        };
+        let text = node.text.clone();
+        if self.view.zoom < 0.55 {
+            self.center_idea(id, None, Some(0.85));
+        }
+        self.idea_editing = Some(EditState {
+            id: id.to_string(),
+            buffer: text.clone(),
+            original: text,
+            is_new: false,
+            focus_requested: true,
+        });
+    }
+
+    fn commit_idea_edit(&mut self, add_child: bool) {
+        let Some(edit) = self.idea_editing.take() else {
+            return;
+        };
+        let text = clean_text(&edit.buffer);
+        if text != edit.original {
+            self.idea_board.rename(&edit.id, &text);
+            self.save_ideas();
+        }
+        if add_child {
+            self.add_idea(Some(&edit.id), None);
+        }
+    }
+
+    fn cancel_idea_edit(&mut self) {
+        self.idea_editing = None;
+    }
+
+    fn handle_idea_edit_keys(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            self.cancel_idea_edit();
+            return;
+        }
+        let tab = ctx.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.shift);
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        if tab {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+            self.commit_idea_edit(true);
+        } else if enter {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            self.commit_idea_edit(false);
+        }
+    }
+
+    fn handle_idea_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.history_open {
+            return;
+        }
+        let command = ctx.input(|i| i.modifiers.command);
+        if command {
+            let redo = ctx.input(|i| i.key_pressed(Key::Z) && i.modifiers.shift)
+                || ctx.input(|i| i.key_pressed(Key::Y));
+            if redo {
+                ctx.input_mut(|i| {
+                    i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+                    i.consume_key(Modifiers::COMMAND, Key::Y);
+                });
+                self.redo();
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Z)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
+                self.undo();
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::K)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K));
+                self.focus_search = true;
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num1)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num1));
+                self.switch_workspace(Workspace::Tasks);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num2)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num2));
+                self.switch_workspace(Workspace::Ideas);
+                return;
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            if self.link_source.is_some() {
+                self.link_source = None;
+            } else if self.menu_open {
+                self.menu_open = false;
+            } else if self.color_open {
+                self.color_open = false;
+            } else if self.context_menu.is_some() {
+                self.context_menu = None;
+            } else if !self.search.is_empty() {
+                self.clear_search(false, ctx);
+            } else {
+                self.selected = None;
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Questionmark)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Questionmark));
+            self.modal = Some(ModalState {
+                kind: ModalKind::Help,
+            });
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.shift) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+            if let Some(id) = self.selected.clone() {
+                self.add_idea(Some(&id), None);
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Enter)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            self.add_idea(None, None);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
+            ctx.input_mut(|i| {
+                i.consume_key(Modifiers::NONE, Key::Delete);
+                i.consume_key(Modifiers::NONE, Key::Backspace);
+            });
+            self.delete_selected_idea();
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::F2)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2));
+            if let Some(id) = self.selected.clone() {
+                self.start_idea_edit(&id);
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::L)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L));
+            self.tidy_ideas();
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::F)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F));
+            self.fit_idea_view();
+            return;
+        }
+        for (key, dir) in [
+            (Key::ArrowLeft, -1.0),
+            (Key::ArrowRight, 1.0),
+            (Key::ArrowUp, -2.0),
+            (Key::ArrowDown, 2.0),
+        ] {
+            if ctx.input(|i| i.key_pressed(key)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+                self.navigate_idea(dir);
+                return;
+            }
+        }
+    }
+
+    fn navigate_idea(&mut self, direction: f32) {
+        let Some(from_id) = self.selected.clone() else {
+            return;
+        };
+        let Some(from) = self.idea_board.node(&from_id) else {
+            return;
+        };
+        let from_size = self.idea_size(&from_id);
+        let fcx = from.x + from_size.x * 0.5;
+        let fcy = from.y + from_size.y * 0.5;
+        let mut best: Option<(String, f32)> = None;
+        for (id, node) in &self.idea_board.nodes {
+            if id == &from_id {
+                continue;
+            }
+            let size = self.idea_size(id);
+            let cx = node.x + size.x * 0.5;
+            let cy = node.y + size.y * 0.5;
+            let dx = cx - fcx;
+            let dy = cy - fcy;
+            let (primary, secondary) = if direction == 1.0 {
+                (dx, dy.abs())
+            } else if direction == -1.0 {
+                (-dx, dy.abs())
+            } else if direction == 2.0 {
+                (dy, dx.abs())
+            } else {
+                (-dy, dx.abs())
+            };
+            if primary <= 8.0 {
+                continue;
+            }
+            let score = primary + secondary * 2.1;
+            if best.as_ref().map(|(_, s)| score < *s).unwrap_or(true) {
+                best = Some((id.clone(), score));
+            }
+        }
+        if let Some((id, _)) = best {
+            self.selected = Some(id.clone());
+            self.reveal_idea(&id);
+        }
+    }
+
+    fn compute_idea_sizes(&self, ctx: &egui::Context) -> HashMap<String, Vec2> {
+        let mut sizes = HashMap::new();
+        for (id, node) in &self.idea_board.nodes {
+            let title_h = layout_size(ctx, &node.text, 14.0, true, IDEA_WIDTH - 44.0)
+                .y
+                .max(18.0);
+            let note_h = if node.note.trim().is_empty() {
+                0.0
+            } else {
+                layout_size(ctx, &node.note, 10.5, false, IDEA_WIDTH - 40.0)
+                    .y
+                    .min(56.0)
+                    + 7.0
+            };
+            let height = (IDEA_BASE_HEIGHT + note_h + (title_h - 18.0).max(0.0)).min(176.0);
+            sizes.insert(id.clone(), Vec2::new(IDEA_WIDTH, height));
+        }
+        sizes
+    }
+
+    fn idea_size(&self, id: &str) -> Vec2 {
+        self.idea_sizes
+            .get(id)
+            .copied()
+            .unwrap_or(Vec2::new(IDEA_WIDTH, IDEA_BASE_HEIGHT))
+    }
+
+    fn idea_screen_rect(&self, id: &str) -> Option<Rect> {
+        let node = self.idea_board.node(id)?;
+        let size = self.idea_size(id);
+        Some(self.screen_rect_for(Pos2::new(node.x, node.y), size))
+    }
+
+    fn idea_link_rect(&self, card: Rect) -> Rect {
+        Rect::from_center_size(
+            Pos2::new(card.right() - 17.0 * self.view.zoom, card.center().y),
+            Vec2::splat(22.0 * self.view.zoom),
+        )
+    }
+
+    fn idea_draw_order(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.idea_board.nodes.keys().cloned().collect();
+        ids.sort_by(|a, b| {
+            let na = self.idea_board.node(a);
+            let nb = self.idea_board.node(b);
+            let ya = na.map(|n| n.y).unwrap_or(0.0);
+            let yb = nb.map(|n| n.y).unwrap_or(0.0);
+            let xa = na.map(|n| n.x).unwrap_or(0.0);
+            let xb = nb.map(|n| n.x).unwrap_or(0.0);
+            ya.total_cmp(&yb)
+                .then_with(|| xa.total_cmp(&xb))
+                .then_with(|| a.cmp(b))
+        });
+        if let Some(selected) = self.selected.as_deref() {
+            if let Some(pos) = ids.iter().position(|id| id == selected) {
+                let id = ids.remove(pos);
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    fn idea_hit_test(&self, pointer: Pos2) -> IdeaHitTest {
+        let mut hit = IdeaHitTest::default();
+        for id in self.idea_draw_order().iter().rev() {
+            let Some(rect) = self.idea_screen_rect(id) else {
+                continue;
+            };
+            if self.idea_link_rect(rect).expand(4.0).contains(pointer) {
+                hit.link = Some(id.clone());
+                hit.body = Some(id.clone());
+                return hit;
+            }
+            if rect.expand(2.0).contains(pointer) {
+                hit.body = Some(id.clone());
+                return hit;
+            }
+        }
+        hit
+    }
+
+    fn idea_hit_test_hover(&self, ctx: &egui::Context) -> Option<String> {
+        let pos = ctx.input(|i| i.pointer.hover_pos())?;
+        if !self.canvas_rect.contains(pos) || self.popup_rects_contain(pos) || self.history_open {
+            return None;
+        }
+        self.idea_hit_test(pos).body
+    }
+
+    fn handle_idea_canvas_input(&mut self, ctx: &egui::Context) {
+        if self.modal.is_some() || self.history_open {
+            return;
+        }
+        let Some(pointer) = ctx.input(|i| i.pointer.interact_pos()) else {
+            return;
+        };
+        let over_overlay = self.popup_rects_contain(pointer);
+        let over_canvas = self.canvas_rect.contains(pointer) && !over_overlay;
+        if over_canvas {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        let wheel = ctx.input(|i| i.raw_scroll_delta.y);
+        let pinch = ctx.input(|i| i.zoom_delta());
+        if over_overlay {
+            return;
+        }
+        if over_canvas && wheel.abs() > 0.0 {
+            let factor = (wheel * 0.0016).exp();
+            self.zoom_around(pointer, factor);
+        }
+        if over_canvas && (pinch - 1.0).abs() > 0.001 {
+            self.zoom_around(pointer, pinch);
+        }
+
+        let pressed = ctx.input(|i| i.pointer.primary_pressed());
+        let released = ctx.input(|i| i.pointer.primary_released());
+        let delta = ctx.input(|i| i.pointer.delta());
+
+        if pressed && over_canvas {
+            if self.search_focused {
+                ctx.memory_mut(|m| m.surrender_focus(Id::new(SEARCH_ID)));
+                self.search_focused = false;
+            }
+            if self.idea_editing.is_some() {
+                if self.idea_edit_rect.contains(pointer) {
+                    return;
+                }
+                self.commit_idea_edit(false);
+            }
+            self.pointer_pressed_in_canvas = true;
+            self.press_origin = pointer;
+            let double = ctx.input(|i| i.pointer.button_double_clicked(PointerButton::Primary));
+            let hit = self.idea_hit_test(pointer);
+            if double {
+                if let Some(id) = hit.body.clone() {
+                    if hit.link.is_none() {
+                        self.start_idea_edit(&id);
+                        self.drag = Drag::None;
+                        return;
+                    }
+                } else {
+                    let world = self.screen_to_world(pointer);
+                    self.add_idea(None, Some(world));
+                    self.drag = Drag::None;
+                    return;
+                }
+            }
+            if let Some(source) = self.link_source.clone() {
+                if let Some(target) = hit.body.clone() {
+                    if target != source {
+                        self.record_history();
+                        if self.idea_board.add_link(&source, &target) {
+                            self.save_ideas();
+                            self.toast("Ideas connected");
+                        }
+                    }
+                    self.selected = Some(target);
+                    self.link_source = None;
+                    self.drag = Drag::None;
+                    return;
+                }
+                self.link_source = None;
+                self.drag = Drag::None;
+                return;
+            }
+            if let Some(id) = hit.link.clone() {
+                self.selected = Some(id.clone());
+                self.link_source = Some(id);
+                self.toast("Click another idea to connect");
+                self.drag = Drag::None;
+                return;
+            }
+            if let Some(id) = hit.body.clone() {
+                self.selected = Some(id.clone());
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                self.drag = Drag::Node {
+                    id,
+                    moved: false,
+                };
+            } else {
+                self.drag = Drag::Pan { moved: false };
+            }
+        }
+
+        if ctx.input(|i| i.pointer.primary_down()) && !pressed {
+            let drag_distance = ctx
+                .input(|i| i.pointer.interact_pos())
+                .map(|pos| (pos - self.press_origin).length())
+                .unwrap_or(0.0);
+            if drag_distance > 4.0 {
+                match &mut self.drag {
+                    Drag::Pan { moved } => {
+                        *moved = true;
+                        if delta.length() > 0.0 {
+                            self.view.pan += delta;
+                            self.mark_view_dirty();
+                        }
+                    }
+                    Drag::Node { id, moved } => {
+                        let id = id.clone();
+                        if !*moved {
+                            *moved = true;
+                            self.record_history();
+                        }
+                        let dx = delta.x / self.view.zoom;
+                        let dy = delta.y / self.view.zoom;
+                        self.idea_board.move_node(&id, dx, dy);
+                        self.mark_view_dirty();
+                    }
+                    Drag::None => {}
+                }
+            }
+        }
+
+        if released {
+            if let Drag::Node { moved, .. } = self.drag {
+                if moved {
+                    self.save_ideas();
+                }
+            } else if let Drag::Pan { moved } = self.drag {
+                if !moved && self.pointer_pressed_in_canvas {
+                    if self.idea_hit_test(pointer).body.is_none() {
+                        self.selected = None;
+                    }
+                }
+                if moved {
+                    self.save_ideas();
+                }
+            }
+            self.drag = Drag::None;
+            self.pointer_pressed_in_canvas = false;
+        }
+
+        if over_canvas {
+            match self.drag {
+                Drag::Node { .. } | Drag::Pan { .. } => {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing)
+                }
+                Drag::None => {}
+            }
+            if let Some(id) = self.idea_hovered.clone() {
+                if let Some(rect) = self.idea_screen_rect(&id) {
+                    if self.idea_link_rect(rect).contains(pointer) {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_idea_edges(&self, painter: &egui::Painter, c: &Colors) {
+        let searching = !self.search.trim().is_empty();
+        for (id, node) in &self.idea_board.nodes {
+            for link in &node.links {
+                if id.as_str() >= link.as_str() {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (self.idea_screen_rect(id), self.idea_screen_rect(link))
+                else {
+                    continue;
+                };
+                let matched = searching && (self.is_hit(id) || self.is_hit(link));
+                if searching && !matched {
+                    continue;
+                }
+                let base = node
+                    .color
+                    .as_deref()
+                    .map(hex)
+                    .unwrap_or(c.accent);
+                let highlighted = self.link_source.as_deref() == Some(id)
+                    || self.link_source.as_deref() == Some(link.as_str())
+                    || self.selected.as_deref() == Some(id.as_str())
+                    || self.selected.as_deref() == Some(link.as_str());
+                let stroke = if highlighted {
+                    Stroke::new(2.4_f32, alpha(base, 220))
+                } else {
+                    Stroke::new(1.7_f32, alpha(base, if searching { 170 } else { 105 }))
+                };
+                let points = edge_points(a, b);
+                painter.add(egui::Shape::line(points.clone(), stroke));
+                if let Some(mid) = points.get(points.len() / 2) {
+                    painter.circle_filled(*mid, 2.3, alpha(base, 160));
+                }
+            }
+        }
+    }
+
+    fn paint_idea_nodes(&self, painter: &egui::Painter, ctx: &egui::Context, c: &Colors) {
+        let searching = !self.search.trim().is_empty();
+        for id in self.idea_draw_order() {
+            let Some(node) = self.idea_board.node(&id) else {
+                continue;
+            };
+            let Some(rect) = self.idea_screen_rect(&id) else {
+                continue;
+            };
+            let selected = self.selected.as_deref() == Some(id.as_str());
+            let hovered = self.idea_hovered.as_deref() == Some(id.as_str());
+            let z = self.view.zoom.max(0.35);
+            let hit = !searching || self.is_hit(&id);
+            let color = node.color.as_deref().map(hex).unwrap_or(c.accent);
+            let dim = searching && !hit;
+            let fill = if dim {
+                mix(c.bg, c.card, 0.52)
+            } else if selected {
+                mix(c.card, color, 0.07)
+            } else if hovered {
+                mix(c.card, c.hover, 0.55)
+            } else {
+                c.card
+            };
+            let title_color = if dim { alpha(c.ink, 70) } else { c.ink };
+            let note_color = if dim { alpha(c.muted, 70) } else { c.muted };
+            painter.rect_filled(
+                rect.translate(Vec2::new(0.0, 3.0 * z)).expand(1.0 * z),
+                Rounding::same(16.0 * z),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 18),
+            );
+            painter.rect_filled(rect, Rounding::same(15.0 * z), fill);
+            let stroke = if selected {
+                Stroke::new(1.9_f32 * z, color)
+            } else if hovered {
+                Stroke::new(1.3_f32 * z, c.line_strong)
+            } else {
+                Stroke::new(1.0_f32 * z, c.card_line)
+            };
+            painter.rect_stroke(rect, Rounding::same(15.0 * z), stroke);
+            painter.circle_filled(
+                Pos2::new(rect.left() + 17.0 * z, rect.top() + 18.0 * z),
+                4.2 * z,
+                if dim { alpha(color, 80) } else { color },
+            );
+            let title_rect = Rect::from_min_max(
+                Pos2::new(rect.left() + 30.0 * z, rect.top() + 12.0 * z),
+                Pos2::new(rect.right() - 34.0 * z, rect.top() + 40.0 * z),
+            );
+            let title = layout_galley(
+                ctx,
+                &node.text,
+                14.0 * z,
+                true,
+                title_color,
+                title_rect.width().max(40.0),
+                None,
+            );
+            let title_h = title.rect.height().max(18.0 * z);
+            painter.galley(title_rect.min, title, title_color);
+            if !node.note.trim().is_empty() {
+                let note_rect = Rect::from_min_max(
+                    Pos2::new(rect.left() + 18.0 * z, rect.top() + 18.0 * z + title_h),
+                    Pos2::new(rect.right() - 36.0 * z, rect.bottom() - 18.0 * z),
+                );
+                if note_rect.height() > 4.0 {
+                    let note = layout_galley(
+                        ctx,
+                        &node.note,
+                        10.5 * z,
+                        false,
+                        note_color,
+                        note_rect.width().max(40.0),
+                        None,
+                    );
+                    painter.with_clip_rect(note_rect).galley(
+                        note_rect.min,
+                        note,
+                        note_color,
+                    );
+                }
+            }
+            if !node.links.is_empty() {
+                painter.text(
+                    Pos2::new(rect.left() + 18.0 * z, rect.bottom() - 12.0 * z),
+                    Align2::LEFT_CENTER,
+                    format!("{} link{}", node.links.len(), if node.links.len() == 1 { "" } else { "s" }),
+                    font(9.0 * z, false),
+                    if dim { alpha(c.muted, 80) } else { c.muted },
+                );
+            }
+            let link_rect = self.idea_link_rect(rect);
+            let is_source = self.link_source.as_deref() == Some(id.as_str());
+            painter.circle_filled(
+                link_rect.center(),
+                10.0 * z,
+                if is_source {
+                    color
+                } else if link_rect.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::ZERO))
+                {
+                    color
+                } else {
+                    mix(c.card, c.bg, 0.35)
+                },
+            );
+            painter.circle_stroke(
+                link_rect.center(),
+                10.0 * z,
+                Stroke::new(1.0_f32 * z, if is_source { color } else { c.line_strong }),
+            );
+            theme::draw_icon(
+                painter,
+                Icon::Branch,
+                Rect::from_center_size(link_rect.center(), Vec2::splat(11.0 * z)),
+                if is_source { Color32::WHITE } else { color },
+            );
+        }
+    }
+
+    fn show_idea_editor(&mut self, ui: &mut Ui, ctx: &egui::Context, edit: &EditState, c: &Colors) {
+        let Some(rect) = self.idea_screen_rect(&edit.id) else {
+            return;
+        };
+        let zoom = self.view.zoom.max(0.45);
+        let edit_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 28.0 * zoom, rect.top() + 10.0 * zoom),
+            Vec2::new(
+                (rect.width() - 58.0 * zoom).max(80.0),
+                (26.0 * zoom).max(22.0),
+            ),
+        );
+        self.idea_edit_rect = edit_rect;
+        ui.painter()
+            .rect_filled(edit_rect.expand(3.0), Rounding::same(5.0), c.card);
+        ui.painter().rect_stroke(
+            edit_rect.expand(3.0),
+            Rounding::same(5.0),
+            Stroke::new(1.0_f32, c.line),
+        );
+        let response = ui.put(
+            edit_rect,
+            TextEdit::singleline(&mut self.idea_editing.as_mut().unwrap().buffer)
+                .id(Id::new(("idea-edit", edit.id.clone())))
+                .frame(false)
+                .font(font(14.0 * zoom, true))
+                .text_color(c.ink)
+                .hint_text(if edit.is_new { "Idea name..." } else { "" })
+                .margin(Vec2::new(0.0, 1.0)),
+        );
+        if let Some(state) = &mut self.idea_editing {
+            if state.focus_requested {
+                response.request_focus();
+                state.focus_requested = false;
+            }
+        }
+        if response.lost_focus()
+            && !ctx.input(|i| i.key_pressed(Key::Escape))
+            && !ctx.input(|i| i.key_pressed(Key::Enter))
+        {
+            self.commit_idea_edit(false);
+        }
+    }
+
+    fn center_idea(&mut self, id: &str, canvas: Option<Rect>, zoom: Option<f32>) {
+        let Some(node) = self.idea_board.node(id) else {
+            return;
+        };
+        let area = canvas.unwrap_or(self.canvas_rect);
+        let size = self.idea_size(id);
+        let z = zoom.map(|z| clamp(z, 0.2, 2.6)).unwrap_or(self.view.zoom);
+        self.view.zoom = z;
+        self.view.pan = area.size() * 0.5 - (Pos2::new(node.x, node.y) + size * 0.5).to_vec2() * z;
+        self.mark_view_dirty();
+    }
+
+    fn reveal_idea(&mut self, id: &str) {
+        let Some(rect) = self.idea_screen_rect(id) else {
+            return;
+        };
+        let visible = self.canvas_rect.shrink(70.0);
+        if !visible.contains_rect(rect) {
+            self.center_idea(id, None, None);
+        }
+    }
+
+    fn fit_idea_view(&mut self) {
+        if self.idea_board.nodes.is_empty() {
+            self.view.pan = self.canvas_rect.size() * 0.5;
+            self.view.zoom = 1.0;
+            self.mark_view_dirty();
+            return;
+        }
+        let mut min = Pos2::new(f32::INFINITY, f32::INFINITY);
+        let mut max = Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for id in self.idea_board.nodes.keys() {
+            let Some(node) = self.idea_board.node(id) else {
+                continue;
+            };
+            let size = self.idea_size(id);
+            min.x = min.x.min(node.x);
+            min.y = min.y.min(node.y);
+            max.x = max.x.max(node.x + size.x);
+            max.y = max.y.max(node.y + size.y);
+        }
+        if !min.x.is_finite() || !min.y.is_finite() || !max.x.is_finite() || !max.y.is_finite() {
+            return;
+        }
+        let bounds = Rect::from_min_max(min, max);
+        let available = self.canvas_rect.shrink2(Vec2::new(80.0, 140.0));
+        let scale = (available.width() / bounds.width().max(1.0))
+            .min(available.height() / bounds.height().max(1.0))
+            .clamp(0.2, 1.35);
+        self.view.zoom = scale;
+        self.view.pan = available.center().to_vec2()
+            - bounds.center().to_vec2() * scale;
+        self.mark_view_dirty();
+    }
+
+    fn compute_idea_tidy(&self) -> HashMap<String, Pos2> {
+        let mut positions = HashMap::new();
+        if self.idea_board.nodes.is_empty() {
+            return positions;
+        }
+        let seed = self
+            .idea_board
+            .nodes
+            .values()
+            .max_by(|a, b| {
+                a.links
+                    .len()
+                    .cmp(&b.links.len())
+                    .then_with(|| b.id.cmp(&a.id))
+            })
+            .map(|n| n.id.clone())
+            .unwrap_or_default();
+        let mut levels: HashMap<String, usize> = HashMap::new();
+        let mut order: Vec<Vec<String>> = Vec::new();
+        levels.insert(seed.clone(), 0);
+        let mut queue = VecDeque::new();
+        queue.push_back(seed.clone());
+        while let Some(current) = queue.pop_front() {
+            let depth = levels[&current];
+            if order.len() <= depth {
+                order.resize_with(depth + 1, Vec::new);
+            }
+            order[depth].push(current.clone());
+            for link in self.idea_board.linked_ids(&current) {
+                if !levels.contains_key(&link) {
+                    levels.insert(link.clone(), depth + 1);
+                    queue.push_back(link);
+                }
+            }
+        }
+        positions.insert(seed.clone(), Pos2::new(0.0, 0.0));
+        let mut max_y = 0.0_f32;
+        for depth in 1..order.len() {
+            let ids = &order[depth];
+            if ids.is_empty() {
+                continue;
+            }
+            let radius = 350.0 + (depth as f32 - 1.0) * 310.0;
+            let start = -std::f32::consts::FRAC_PI_2 + depth as f32 * 0.32;
+            for (i, id) in ids.iter().enumerate() {
+                let angle = start + std::f32::consts::TAU * i as f32 / ids.len() as f32;
+                let pos = Pos2::new(
+                    angle.cos() * radius - IDEA_WIDTH * 0.5,
+                    angle.sin() * radius - IDEA_BASE_HEIGHT * 0.5,
+                );
+                max_y = max_y.max(pos.y);
+                positions.insert(id.clone(), pos);
+            }
+        }
+        let mut extras: Vec<String> = self
+            .idea_board
+            .nodes
+            .keys()
+            .filter(|id| !positions.contains_key(*id))
+            .cloned()
+            .collect();
+        extras.sort();
+        let start_y = max_y + 220.0;
+        for (i, id) in extras.iter().enumerate() {
+            let col = i % 4;
+            let row = i / 4;
+            positions.insert(
+                id.clone(),
+                Pos2::new(
+                    (col as f32 - 1.5) * (IDEA_WIDTH + 54.0),
+                    start_y + row as f32 * 188.0,
+                ),
+            );
+        }
+        positions
+    }
+
+    fn tidy_ideas(&mut self) {
+        if self.idea_board.nodes.is_empty() {
+            return;
+        }
+        self.record_history();
+        let positions = self.compute_idea_tidy();
+        for (id, pos) in positions {
+            if let Some(node) = self.idea_board.node_mut(&id) {
+                node.x = pos.x;
+                node.y = pos.y;
+            }
+        }
+        self.fit_pending = true;
+        self.save_ideas();
+        self.toast("Ideas tidied");
+    }
+
+    fn show_idea_stats(&mut self, ctx: &egui::Context, c: &Colors) {
+        if ctx.screen_rect().width() < 1120.0 {
+            self.progress_rect = Rect::NOTHING;
+            return;
+        }
+        let total = self.idea_board.len();
+        let links = self.idea_board.link_count();
+        let title = if self.idea_board.is_empty() {
+            "No ideas yet".to_string()
+        } else {
+            format!("{total} idea{}", if total == 1 { "" } else { "s" })
+        };
+        let sub = if total == 0 {
+            "Double-click the canvas to start.".to_string()
+        } else if links == 0 {
+            "Connect two ideas to give the board shape.".to_string()
+        } else {
+            format!("{links} connection{}", if links == 1 { "" } else { "s" })
+        };
+        let mut rect = Rect::NOTHING;
+        egui::Area::new(Id::new("idea-stats"))
+            .anchor(Align2::LEFT_BOTTOM, Vec2::new(22.0, -22.0))
+            .order(Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                let frame = egui::Frame::none()
+                    .fill(c.dock_bg)
+                    .stroke(Stroke::new(1.0_f32, c.line))
+                    .rounding(Rounding::same(16.0))
+                    .inner_margin(Margin::symmetric(11.0, 10.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 8.0),
+                        blur: 26.0,
+                        spread: 0.0,
+                        color: scale_alpha(c.shadow, 0.9),
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(icon_rect.center(), 18.0, c.accent_soft);
+                            theme::draw_icon(
+                                ui.painter(),
+                                Icon::Branch,
+                                Rect::from_center_size(icon_rect.center(), Vec2::splat(18.0)),
+                                c.accent,
+                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    egui::RichText::new("IDEATION")
+                                        .font(font(8.5, true))
+                                        .color(c.muted),
+                                );
+                                ui.label(
+                                    egui::RichText::new(title)
+                                        .font(font(12.5, true))
+                                        .color(c.ink),
+                                );
+                                ui.label(
+                                    egui::RichText::new(sub)
+                                        .font(font(10.5, false))
+                                        .color(c.muted),
+                                );
+                            });
+                        });
+                    });
+                rect = frame.response.rect;
+            });
+        self.progress_rect = rect;
+    }
+
+    fn show_idea_dock(&mut self, ctx: &egui::Context, c: &Colors) {
+        if self.modal.is_some() || self.history_open {
+            self.dock_rect = Rect::NOTHING;
+            return;
+        }
+        let Some(selected) = self.selected.clone() else {
+            self.dock_rect = Rect::NOTHING;
+            self.color_open = false;
+            return;
+        };
+        let Some(node) = self.idea_board.node(&selected) else {
+            self.dock_rect = Rect::NOTHING;
+            return;
+        };
+        let name = node.text.clone();
+        let dot = node.color.as_deref().map(hex).unwrap_or(c.accent);
+        let interactive = self.idea_editing.is_none() && self.modal.is_none();
+        let mut click = DockClick::default();
+        let mut color_rect = Rect::NOTHING;
+        let mut rect = Rect::NOTHING;
+        egui::Area::new(Id::new("idea-dock"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -18.0))
+            .order(Order::Foreground)
+            .show(ctx, |ui| {
+                let frame = egui::Frame::none()
+                    .fill(c.dock_bg)
+                    .stroke(Stroke::new(1.0_f32, c.line))
+                    .rounding(Rounding::same(16.0))
+                    .inner_margin(Margin::symmetric(7.0, 6.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 10.0),
+                        blur: 30.0,
+                        spread: 0.0,
+                        color: scale_alpha(c.shadow, 0.9),
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let (name_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(190.0, 32.0), Sense::hover());
+                            ui.painter().circle_filled(
+                                Pos2::new(name_rect.left() + 5.0, name_rect.center().y),
+                                4.0,
+                                dot,
+                            );
+                            let text_clip = Rect::from_min_max(
+                                Pos2::new(name_rect.left() + 14.0, name_rect.top()),
+                                Pos2::new(name_rect.right() - 6.0, name_rect.bottom()),
+                            );
+                            ui.painter().with_clip_rect(text_clip).text(
+                                Pos2::new(text_clip.left(), name_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                if name.is_empty() { "Untitled" } else { &name },
+                                font(12.0, true),
+                                c.ink,
+                            );
+                            let (_, clicked) = dock_button(
+                                ui,
+                                c,
+                                interactive,
+                                "Idea",
+                                Icon::Plus,
+                                62.0,
+                                false,
+                                "Add a connected idea (Tab)",
+                            );
+                            if clicked {
+                                click.child = true;
+                            }
+                            let (_, clicked) = dock_button(
+                                ui,
+                                c,
+                                interactive,
+                                "Free",
+                                Icon::Plus,
+                                58.0,
+                                false,
+                                "Add a free idea (Enter)",
+                            );
+                            if clicked {
+                                click.sibling = true;
+                            }
+                            let (_, clicked) = dock_button(
+                                ui,
+                                c,
+                                interactive,
+                                "Link",
+                                Icon::Branch,
+                                58.0,
+                                false,
+                                "Connect to another idea",
+                            );
+                            if clicked {
+                                click.link = true;
+                            }
+                            let (_, clicked) = dock_button(
+                                ui,
+                                c,
+                                interactive,
+                                "",
+                                Icon::Pencil,
+                                34.0,
+                                false,
+                                "Rename idea (F2)",
+                            );
+                            if clicked {
+                                click.rename = true;
+                            }
+                            let (color_r, clicked) = dock_button(
+                                ui,
+                                c,
+                                interactive,
+                                "",
+                                Icon::Palette,
+                                34.0,
+                                false,
+                                "Idea color",
+                            );
+                            color_rect = color_r;
+                            if clicked {
+                                click.color = true;
+                            }
+                            let (_, clicked) = dock_button(
+                                ui,
+                                c,
+                                interactive,
+                                "",
+                                Icon::Trash,
+                                34.0,
+                                true,
+                                "Delete idea (Delete)",
+                            );
+                            if clicked {
+                                click.delete = true;
+                            }
+                        });
+                    });
+                rect = frame.response.rect;
+            });
+        self.dock_rect = rect;
+        self.color_btn_rect = color_rect;
+        if !interactive {
+            return;
+        }
+        if click.child {
+            self.add_idea(Some(&selected), None);
+            return;
+        }
+        if click.sibling {
+            self.add_idea(None, None);
+            return;
+        }
+        if click.link {
+            self.link_source = Some(selected);
+            self.toast("Click another idea to connect");
+            return;
+        }
+        if click.rename {
+            self.start_idea_edit(&selected);
+            return;
+        }
+        if click.color {
+            self.menu_open = false;
+            self.color_open = !self.color_open;
+            return;
+        }
+        if click.delete {
+            self.delete_selected_idea();
+        }
+    }
+
+    fn show_idea_inspector(&mut self, ui: &mut Ui, c: &Colors) {
+        ui.spacing_mut().item_spacing.y = 7.0;
+        ui.label(
+            egui::RichText::new("IDEA DETAILS")
+                .font(font(9.0, true))
+                .color(c.muted),
+        );
+        let Some(id) = self.selected.clone() else {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Select an idea")
+                    .font(font(18.0, true))
+                    .color(c.ink),
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Click a node to edit its title, notes, color and connections. Double-click empty canvas to add an idea.",
+                )
+                .font(font(11.5, false))
+                .color(c.muted),
+            );
+            ui.add_space(10.0);
+            if ui.button("Add an idea").clicked() {
+                self.add_idea(None, None);
+            }
+            return;
+        };
+        let Some(node) = self.idea_board.node(&id).cloned() else {
+            self.selected = None;
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Title")
+                    .font(font(9.5, true))
+                    .color(c.muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} links", node.links.len()))
+                        .font(font(9.0, false))
+                        .color(c.muted),
+                );
+            });
+        });
+        let mut title = node.text.clone();
+        let title_resp = ui.add(
+            TextEdit::singleline(&mut title)
+                .desired_width(f32::INFINITY)
+                .font(font(15.0, true))
+                .text_color(c.ink)
+                .margin(Vec2::new(6.0, 5.0)),
+        );
+        if title_resp.gained_focus() {
+            self.record_history();
+        }
+        if title_resp.changed() {
+            self.idea_board.rename(&id, &title);
+            self.save_ideas();
+        }
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new("Notes")
+                .font(font(9.5, true))
+                .color(c.muted),
+        );
+        let mut note = node.note.clone();
+        let note_resp = ui.add(
+            TextEdit::multiline(&mut note)
+                .desired_width(f32::INFINITY)
+                .desired_rows(6)
+                .font(font(11.5, false))
+                .text_color(c.ink_soft)
+                .hint_text("Context, questions, next steps...")
+                .margin(Vec2::new(6.0, 6.0)),
+        );
+        if note_resp.gained_focus() {
+            self.record_history();
+        }
+        if note_resp.changed() {
+            self.idea_board.set_note(&id, &note);
+            self.save_ideas();
+        }
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Color")
+                    .font(font(9.5, true))
+                    .color(c.muted),
+            );
+            let current = node.color.clone();
+            let mut chosen: Option<Option<String>> = None;
+            let inherit = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+            ui.painter()
+                .circle_filled(inherit.0.center(), 9.0, c.card);
+            ui.painter()
+                .circle_stroke(inherit.0.center(), 9.0, Stroke::new(1.0_f32, c.line));
+            ui.painter().line_segment(
+                [
+                    inherit.0.center() + Vec2::new(-6.0, 6.0),
+                    inherit.0.center() + Vec2::new(6.0, -6.0),
+                ],
+                Stroke::new(1.5_f32, c.danger),
+            );
+            if inherit.1.clicked() {
+                chosen = Some(None);
+            }
+            for swatch in PALETTE.iter() {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                let color = hex(swatch.hex);
+                ui.painter().circle_filled(rect.center(), 9.0, color);
+                if current.as_deref() == Some(swatch.hex) {
+                    ui.painter()
+                        .circle_stroke(rect.center(), 11.0, Stroke::new(1.4_f32, c.ink));
+                }
+                if resp.clicked() {
+                    chosen = Some(Some(swatch.hex.to_string()));
+                }
+            }
+            if let Some(color) = chosen {
+                self.record_history();
+                self.idea_board.set_color(&id, color.as_deref());
+                self.save_ideas();
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("Connect").clicked() {
+                self.link_source = Some(id.clone());
+                self.toast("Click another idea to connect");
+            }
+            if ui.button("Rename").clicked() {
+                self.start_idea_edit(&id);
+            }
+        });
+
+        ui.separator();
+        ui.label(
+            egui::RichText::new("CONNECTIONS")
+                .font(font(9.0, true))
+                .color(c.muted),
+        );
+        if node.links.is_empty() {
+            ui.label(
+                egui::RichText::new("No connections yet.")
+                    .font(font(10.5, false))
+                    .color(c.muted),
+            );
+        } else {
+            let mut remove: Option<String> = None;
+            let mut jump: Option<String> = None;
+            for link in &node.links {
+                let label = self
+                    .idea_board
+                    .node(link)
+                    .map(|n| n.text.clone())
+                    .unwrap_or_else(|| "Untitled".into());
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(label)
+                                    .font(font(10.5, false))
+                                    .color(c.ink_soft),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .clicked()
+                    {
+                        jump = Some(link.clone());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("×").on_hover_text("Remove connection").clicked() {
+                            remove = Some(link.clone());
+                        }
+                    });
+                });
+            }
+            if let Some(link) = jump {
+                self.selected = Some(link.clone());
+                self.center_idea(&link, None, None);
+            }
+            if let Some(link) = remove {
+                self.record_history();
+                self.idea_board.remove_link(&id, &link);
+                self.save_ideas();
+            }
+        }
+
+        ui.add_space(6.0);
+        if ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new("Delete idea")
+                        .font(font(11.0, true))
+                        .color(c.danger),
+                )
+                .fill(c.danger_soft),
+            )
+            .clicked()
+        {
+            self.delete_selected_idea();
+        }
+    }
+
+    fn show_idea_canvas(&mut self, ctx: &egui::Context, c: &Colors) {
+        egui::SidePanel::right("idea-inspector")
+            .exact_width(IDEA_INSPECTOR_W)
+            .resizable(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(c.header)
+                    .inner_margin(Margin::symmetric(16.0, 18.0)),
+            )
+            .show(ctx, |ui| self.show_idea_inspector(ui, c));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(c.bg))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                self.canvas_rect = rect;
+                self.idea_sizes = self.compute_idea_sizes(ctx);
+
+                if self.ideas_need_layout {
+                    let positions = self.compute_idea_tidy();
+                    for (id, pos) in positions {
+                        if let Some(node) = self.idea_board.node_mut(&id) {
+                            node.x = pos.x;
+                            node.y = pos.y;
+                        }
+                    }
+                    self.ideas_need_layout = false;
+                    if self.startup_idea_view.is_none() {
+                        self.fit_pending = true;
+                    }
+                }
+                if let Some(view) = self.startup_idea_view.take() {
+                    if view.scale.is_finite()
+                        && view.scale > 0.0
+                        && view.x.is_finite()
+                        && view.y.is_finite()
+                    {
+                        self.view = View {
+                            pan: Vec2::new(view.x, view.y),
+                            zoom: clamp(view.scale, 0.2, 2.6),
+                        };
+                    }
+                    self.fit_pending = false;
+                }
+                if self.fit_pending {
+                    self.fit_idea_view();
+                    self.fit_pending = false;
+                }
+                if !self.started {
+                    self.started = true;
+                    self.save_board();
+                    self.save_ideas();
+                }
+
+                self.handle_global_keys(ctx);
+                self.close_popups_on_press(ctx);
+                self.handle_context_menu_open(ctx);
+                self.refresh_search();
+
+                let painter = ui.painter().clone();
+                painter.rect_filled(rect, 0.0, c.bg);
+                self.paint_dots(&painter, rect, c);
+
+                self.idea_hovered = self.idea_hit_test_hover(ctx);
+                if self.idea_hovered.is_some() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                self.handle_idea_canvas_input(ctx);
+                self.paint_idea_edges(&painter, c);
+                self.paint_idea_nodes(&painter, ctx, c);
+
+                if let Some(edit) = self.idea_editing.clone() {
+                    self.show_idea_editor(ui, ctx, &edit, c);
+                }
+                let _ = ui.allocate_rect(rect, Sense::hover());
+            });
+
+        self.show_idea_stats(ctx, c);
+        self.show_idea_dock(ctx, c);
+        self.show_zoom(ctx, c);
+        self.show_menu(ctx, c);
+        self.show_color_popup(ctx, c);
+        self.show_context_menu(ctx, c);
+        self.show_toast(ctx, c);
+        self.show_modal(ctx, c);
+    }
+
+    fn open_history(&mut self) {
+        self.history_open = true;
+        self.history_status = Some(versioning::status(&app_dir()));
+    }
+
+    fn show_history_window(&mut self, ctx: &egui::Context, c: &Colors) {
+        if !self.history_open {
+            return;
+        }
+        if self.history_status.is_none() {
+            self.history_status = Some(versioning::status(&app_dir()));
+        }
+        let Some(status) = self.history_status.clone() else {
+            return;
+        };
+        let mut open = self.history_open;
+        let mut action: Option<HistoryAction> = None;
+        egui::Window::new("Version history")
+            .id(Id::new("version-history"))
+            .open(&mut open)
+            .resizable(false)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(status.backend_label())
+                            .font(font(12.0, true))
+                            .color(c.ink),
+                    );
+                    ui.label(
+                        egui::RichText::new(status.location.display().to_string())
+                            .font(font(9.0, false))
+                            .color(c.muted),
+                    );
+                });
+                ui.label(
+                    egui::RichText::new(status.message.clone())
+                        .font(font(10.5, false))
+                        .color(c.muted),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Commit snapshot").clicked() {
+                        action = Some(HistoryAction::Commit);
+                    }
+                    if ui.button("Refresh").clicked() {
+                        action = Some(HistoryAction::Refresh);
+                    }
+                    if ui.button("Open folder").clicked() {
+                        action = Some(HistoryAction::OpenFolder);
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        if status.entries.is_empty() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "No snapshots yet. Commit one to start the timeline.",
+                                )
+                                .font(font(11.0, false))
+                                .color(c.muted),
+                            );
+                        }
+                        for entry in &status.entries {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&entry.date)
+                                            .font(font(10.0, true))
+                                            .color(c.ink_soft),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&entry.summary)
+                                            .font(font(9.0, false))
+                                            .color(c.muted),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Restore").clicked() {
+                                            action = Some(HistoryAction::Restore(entry.clone()));
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                        }
+                    });
+                ui.label(
+                    egui::RichText::new(
+                        "Snapshots include both the Tasks and Ideas boards. Restoring keeps your current state in undo.",
+                    )
+                    .font(font(9.0, false))
+                    .color(c.muted),
+                );
+            });
+        self.history_open = open;
+        if let Some(action) = action {
+            match action {
+                HistoryAction::Commit => {
+                    let board_json = self.board.to_json(Some(self.view_data()));
+                    let ideas_json = self.idea_board.to_json(Some(self.idea_view_data()));
+                    match (board_json, ideas_json) {
+                        (Ok(board_json), Ok(ideas_json)) => {
+                            match versioning::commit(&app_dir(), &board_json, &ideas_json) {
+                                Ok(next) => {
+                                    self.history_status = Some(next);
+                                    self.toast("Snapshot committed");
+                                }
+                                Err(err) => self.toast(format!("Snapshot failed: {err}")),
+                            }
+                        }
+                        _ => self.toast("Could not serialize the boards"),
+                    }
+                }
+                HistoryAction::Refresh => {
+                    self.history_status = Some(versioning::status(&app_dir()));
+                }
+                HistoryAction::OpenFolder => versioning::open_folder(&app_dir()),
+                HistoryAction::Restore(entry) => match versioning::restore(&app_dir(), &entry) {
+                    Ok((board_json, ideas_json)) => {
+                        let board = Board::from_json(&board_json);
+                        let ideas = IdeaBoard::from_json(&ideas_json);
+                        match (board, ideas) {
+                            (Ok(board), Ok(ideas)) => {
+                                self.history.push(self.board.clone());
+                                self.future.clear();
+                                self.idea_history.push(self.idea_board.clone());
+                                self.idea_future.clear();
+                                self.board = board;
+                                self.idea_board = ideas;
+                                self.selected = None;
+                                self.editing = None;
+                                self.idea_editing = None;
+                                self.link_source = None;
+                                self.ideas_need_layout = false;
+                                self.needs_initial_layout = false;
+                                self.fit_pending = true;
+                                self.save_board();
+                                self.save_ideas();
+                                self.toast("Snapshot restored — Ctrl Z to undo");
+                            }
+                            (board, ideas) => {
+                                let err = board.err().or_else(|| ideas.err()).unwrap_or_default();
+                                self.toast(format!("Snapshot is invalid: {err}"));
+                            }
+                        }
+                    }
+                    Err(err) => self.toast(format!("Restore failed: {err}")),
+                },
+            }
+        }
+    }
+
+    fn export_ideas(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Mindle ideas", &["json"])
+            .set_file_name("mindle-ideas.json")
+            .save_file()
+        else {
+            return;
+        };
+        match self.idea_board.to_json(Some(self.idea_view_data())) {
+            Ok(json) => match std::fs::write(&path, json) {
+                Ok(()) => self.toast("Ideas exported"),
+                Err(err) => self.toast(format!("Export failed: {err}")),
+            },
+            Err(err) => self.toast(format!("Export failed: {err}")),
+        }
+    }
+
+    fn import_ideas(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Mindle ideas", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                self.toast(format!("Could not read that file: {err}"));
+                return;
+            }
+        };
+        match IdeaBoard::from_json(&text) {
+            Ok(board) => {
+                self.record_history();
+                self.idea_board = board;
+                self.selected = None;
+                self.idea_editing = None;
+                let all_zero = self.idea_board.nodes.values().all(|n| n.x == 0.0 && n.y == 0.0);
+                self.ideas_need_layout = all_zero;
+                self.fit_pending = true;
+                self.save_ideas();
+                self.toast("Ideas imported");
+            }
+            Err(err) => self.toast(format!("That isn't a Mindle ideas file: {err}")),
+        }
+    }
+
+    fn clear_ideas(&mut self) {
+        self.record_history();
+        self.idea_board = IdeaBoard::empty();
+        self.selected = None;
+        self.idea_editing = None;
+        self.link_source = None;
+        self.ideas_need_layout = true;
+        self.fit_pending = true;
+        self.save_ideas();
+        self.toast("Ideas cleared");
+    }
+
+    fn load_starter_ideas(&mut self) {
+        self.record_history();
+        self.idea_board = IdeaBoard::seed();
+        self.selected = None;
+        self.idea_editing = None;
+        self.ideas_need_layout = true;
+        self.fit_pending = true;
+        self.save_ideas();
+        self.toast("Starter ideas loaded");
+    }
+
+    fn show_idea_context_menu(&mut self, ctx: &egui::Context, c: &Colors) {
+        let Some(state) = self.context_menu.clone() else {
+            self.context_menu_rect = Rect::NOTHING;
+            return;
+        };
+        if self.modal.is_some() {
+            self.context_menu = None;
+            return;
+        }
+        let width = 236.0;
+        let height_est = 252.0;
+        let screen = ctx.screen_rect();
+        let mut pos = state.pos;
+        pos.x = pos
+            .x
+            .clamp(screen.left() + 8.0, (screen.right() - width - 8.0).max(screen.left() + 8.0));
+        if pos.y + height_est > screen.bottom() {
+            pos.y -= height_est;
+        }
+        pos.y = pos
+            .y
+            .clamp(screen.top() + 8.0, (screen.bottom() - height_est - 8.0).max(screen.top() + 8.0));
+        let name = self
+            .idea_board
+            .node(&state.id)
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
+        let mut action: Option<&'static str> = None;
+        let mut rect = Rect::NOTHING;
+        egui::Area::new(Id::new("idea-context-menu"))
+            .fixed_pos(pos)
+            .order(Order::Foreground)
+            .show(ctx, |ui| {
+                let frame = egui::Frame::none()
+                    .fill(c.popover)
+                    .stroke(Stroke::new(1.0_f32, c.line))
+                    .rounding(Rounding::same(13.0))
+                    .inner_margin(Margin::symmetric(6.0, 6.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 12.0),
+                        blur: 30.0,
+                        spread: 0.0,
+                        color: scale_alpha(c.shadow, 1.0),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(224.0);
+                        let (header, _) =
+                            ui.allocate_exact_size(Vec2::new(224.0, 24.0), Sense::hover());
+                        ui.painter().with_clip_rect(header).text(
+                            Pos2::new(header.left() + 4.0, header.center().y),
+                            Align2::LEFT_CENTER,
+                            if name.is_empty() { "Selected idea" } else { &name },
+                            font(10.5, true),
+                            c.muted,
+                        );
+                        menu_separator(ui, c);
+                        menu_item(ui, c, Icon::Plus, "Add connected idea", Some("Tab"), false, &mut action, "idea-child");
+                        menu_item(ui, c, Icon::Plus, "Add free idea", Some("Enter"), false, &mut action, "idea-free");
+                        menu_item(ui, c, Icon::Pencil, "Rename", Some("F2"), false, &mut action, "idea-rename");
+                        menu_item(ui, c, Icon::Branch, "Connect to...", None, false, &mut action, "idea-link");
+                        menu_separator(ui, c);
+                        menu_item(ui, c, Icon::Trash, "Delete idea", Some("Del"), true, &mut action, "idea-delete");
+                    });
+                rect = frame.response.rect;
+            });
+        self.context_menu_rect = rect;
+        if let Some(command) = action {
+            self.context_menu = None;
+            let id = state.id;
+            match command {
+                "idea-child" => {
+                    self.selected = Some(id.clone());
+                    self.add_idea(Some(&id), None);
+                }
+                "idea-free" => {
+                    self.selected = Some(id);
+                    self.add_idea(None, None);
+                }
+                "idea-rename" => {
+                    self.start_idea_edit(&id);
+                }
+                "idea-link" => {
+                    self.selected = Some(id.clone());
+                    self.link_source = Some(id);
+                    self.toast("Click another idea to connect");
+                }
+                "idea-delete" => {
+                    self.selected = Some(id);
+                    self.delete_selected_idea();
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -3213,7 +5362,10 @@ impl eframe::App for MindleApp {
         self.ensure_theme(ctx, &colors);
 
         let top = self.show_topbar(ctx, &colors);
-        if self.modal.is_none() && self.editing.is_none() {
+        if self.modal.is_none() && self.editing.is_none() && self.idea_editing.is_none() {
+            if let Some(workspace) = top.workspace {
+                self.switch_workspace(workspace);
+            }
             if top.undo {
                 self.undo();
             }
@@ -3221,7 +5373,10 @@ impl eframe::App for MindleApp {
                 self.redo();
             }
             if top.tidy {
-                self.tidy_board();
+                match self.workspace {
+                    Workspace::Tasks => self.tidy_board(),
+                    Workspace::Ideas => self.tidy_ideas(),
+                }
             }
             if top.theme {
                 self.theme_dark = !self.theme_dark;
@@ -3237,6 +5392,7 @@ impl eframe::App for MindleApp {
         }
 
         self.show_canvas(ctx, &colors);
+        self.show_history_window(ctx, &colors);
         self.finish_frame(ctx);
     }
 }
@@ -3307,6 +5463,10 @@ fn board_path() -> PathBuf {
     app_dir().join("board.json")
 }
 
+fn ideas_path() -> PathBuf {
+    app_dir().join("ideas.json")
+}
+
 fn settings_path() -> PathBuf {
     app_dir().join("settings.json")
 }
@@ -3331,6 +5491,19 @@ fn load_board_from_disk() -> Result<Option<(Board, Option<ViewData>, bool)>, Str
     let view = file.view;
     let all_at_origin = file.nodes.values().all(|n| n.x == 0.0 && n.y == 0.0);
     let board = Board::from_save_file(file)?;
+    Ok(Some((board, view, all_at_origin)))
+}
+
+fn load_ideas_from_disk() -> Result<Option<(IdeaBoard, Option<ViewData>, bool)>, String> {
+    let path = ideas_path();
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let file: IdeaSaveFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let view = file.view;
+    let all_at_origin = file.nodes.values().all(|n| n.x == 0.0 && n.y == 0.0);
+    let board = IdeaBoard::from_save_file(file)?;
     Ok(Some((board, view, all_at_origin)))
 }
 
