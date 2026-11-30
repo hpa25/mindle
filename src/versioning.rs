@@ -71,9 +71,10 @@ pub fn commit(
     data_dir: &Path,
     board_json: &str,
     ideas_json: &str,
+    notes_json: &str,
 ) -> Result<VersionStatus, String> {
     if git_available() {
-        match commit_git(data_dir, board_json, ideas_json) {
+        match commit_git(data_dir, board_json, ideas_json, notes_json) {
             Ok(committed) => {
                 let mut next = status(data_dir);
                 next.message = if committed {
@@ -84,14 +85,14 @@ pub fn commit(
                 return Ok(next);
             }
             Err(err) => {
-                let id = save_snapshot(data_dir, board_json, ideas_json)?;
+                let id = save_snapshot(data_dir, board_json, ideas_json, notes_json)?;
                 let mut next = status(data_dir);
                 next.message = format!("Git failed ({err}); saved local snapshot {id}.");
                 return Ok(next);
             }
         }
     }
-    let id = save_snapshot(data_dir, board_json, ideas_json)?;
+    let id = save_snapshot(data_dir, board_json, ideas_json, notes_json)?;
     let mut next = status(data_dir);
     next.message = format!("Saved local snapshot {id}.");
     Ok(next)
@@ -100,7 +101,7 @@ pub fn commit(
 pub fn restore(
     data_dir: &Path,
     entry: &VersionEntry,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, String), String> {
     if let Some(hash) = entry.id.strip_prefix("git:") {
         if hash.len() < 7
             || hash.len() > 40
@@ -111,7 +112,9 @@ pub fn restore(
         let repo = repo_dir(data_dir);
         let board = git_show(&repo, hash, "board.json")?;
         let ideas = git_show(&repo, hash, "ideas.json")?;
-        return Ok((board, ideas));
+        let notes = git_show(&repo, hash, "notes.json")
+            .unwrap_or_else(|_| String::new());
+        return Ok((board, ideas, notes));
     }
     if let Some(id) = entry.id.strip_prefix("snap:") {
         if id.is_empty()
@@ -126,7 +129,9 @@ pub fn restore(
             .map_err(|e| format!("Could not read snapshot board: {e}"))?;
         let ideas = fs::read_to_string(folder.join("ideas.json"))
             .map_err(|e| format!("Could not read snapshot ideas: {e}"))?;
-        return Ok((board, ideas));
+        let notes = fs::read_to_string(folder.join("notes.json"))
+            .unwrap_or_else(|_| String::new());
+        return Ok((board, ideas, notes));
     }
     Err("Unknown snapshot type.".into())
 }
@@ -165,11 +170,13 @@ fn commit_git(
     data_dir: &Path,
     board_json: &str,
     ideas_json: &str,
+    notes_json: &str,
 ) -> Result<bool, String> {
     let repo = ensure_repo(data_dir)?;
     write_atomic(&repo.join("board.json"), board_json)?;
     write_atomic(&repo.join("ideas.json"), ideas_json)?;
-    run_git(&repo, &["add", "--", "board.json", "ideas.json"])?;
+    write_atomic(&repo.join("notes.json"), notes_json)?;
+    run_git(&repo, &["add", "--", "board.json", "ideas.json", "notes.json"])?;
     let changed = run_git(&repo, &["diff", "--cached", "--quiet"])
         .map(|out| !out.status.success())
         .unwrap_or(true);
@@ -238,6 +245,7 @@ fn save_snapshot(
     data_dir: &Path,
     board_json: &str,
     ideas_json: &str,
+    notes_json: &str,
 ) -> Result<String, String> {
     let root = snapshot_dir(data_dir);
     fs::create_dir_all(&root).map_err(|e| format!("Could not create snapshot folder: {e}"))?;
@@ -252,8 +260,9 @@ fn save_snapshot(
     fs::create_dir_all(&folder).map_err(|e| format!("Could not create snapshot: {e}"))?;
     write_atomic(&folder.join("board.json"), board_json)?;
     write_atomic(&folder.join("ideas.json"), ideas_json)?;
+    write_atomic(&folder.join("notes.json"), notes_json)?;
     let info = format!(
-        "Mindle snapshot\nCreated: {}\nContains: board.json, ideas.json\n",
+        "Mindle snapshot\nCreated: {}\nContains: board.json, ideas.json, notes.json\n",
         id
     );
     write_atomic(&folder.join("info.txt"), &info)?;
@@ -386,11 +395,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let board = r#"{"rootId":"root","nodes":{"root":{"id":"root","parentId":null,"text":"Root"}}}"#;
         let ideas = r#"{"nodes":{}}"#;
-        let status = commit(&dir, board, ideas).expect("commit snapshot");
+        let notes = r#"{"notes":{}}"#;
+        let status = commit(&dir, board, ideas, notes).expect("commit snapshot");
         assert!(!status.entries.is_empty(), "snapshot should be listed");
         let restored = restore(&dir, &status.entries[0]).expect("restore snapshot");
         assert_eq!(restored.0, board);
         assert_eq!(restored.1, ideas);
+        assert_eq!(restored.2, notes);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -54,7 +54,7 @@ fn main() {
                             "name": "mindle",
                             "version": env!("CARGO_PKG_VERSION")
                         },
-                        "instructions": "Mindle is the user's local project map. Call mindle_get_plan before making changes. Use mindle_replace_plan to show a complete ideation map and task tree, or add/update individual tasks and ideas. Use mindle_focus to bring the relevant node to the user's screen."
+                        "instructions": "Mindle is the user's local project map. Call mindle_get_plan before making changes. Use mindle_get_notes for full note bodies. Use mindle_replace_plan to show a complete ideation map, task tree and notes, or add/update individual tasks, ideas and notes. Use mindle_focus to bring the relevant item to the user's screen."
                     }
                 }))
             }
@@ -221,7 +221,12 @@ fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "mindle_get_plan",
-            "description": "Read the current Mindle project: project title, task tree with IDs, idea map with links, and summary counts. Call this before changing anything.",
+            "description": "Read the current Mindle project: project title, task tree with IDs, idea map with links, note summaries, and summary counts. Call this before changing anything.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "mindle_get_notes",
+            "description": "Read every Mindle note with its full body, title, pin state and timestamps.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
@@ -332,8 +337,46 @@ fn tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "mindle_add_note",
+            "description": "Create a note with a title and optional body, color and pinned state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "color": { "type": "string" },
+                    "pinned": { "type": "boolean" }
+                },
+                "required": ["title"]
+            }
+        }),
+        json!({
+            "name": "mindle_update_note",
+            "description": "Update a note's title, body, color or pinned state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "color": { "type": "string" },
+                    "pinned": { "type": "boolean" }
+                },
+                "required": ["id"]
+            }
+        }),
+        json!({
+            "name": "mindle_delete_note",
+            "description": "Delete a note.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"]
+            }
+        }),
+        json!({
             "name": "mindle_replace_plan",
-            "description": "Replace both the task tree and idea map with a complete project plan. Best for showing a fresh ideation map plus actionable tasks. Task IDs and idea IDs are optional stable keys used by idea links.",
+            "description": "Replace both the task tree and idea map with a complete project plan, optionally replacing notes too. Best for showing a fresh ideation map plus actionable tasks. Task IDs and idea IDs are optional stable keys used by idea links.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -345,6 +388,10 @@ fn tools() -> Vec<Value> {
                     "ideas": {
                         "type": "array",
                         "items": { "$ref": "#/$defs/idea" }
+                    },
+                    "notes": {
+                        "type": "array",
+                        "items": { "$ref": "#/$defs/note" }
                     }
                 },
                 "$defs": {
@@ -375,17 +422,28 @@ fn tools() -> Vec<Value> {
                             }
                         },
                         "required": ["title"]
+                    },
+                    "note": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "title": { "type": "string" },
+                            "body": { "type": "string" },
+                            "color": { "type": "string" },
+                            "pinned": { "type": "boolean" }
+                        },
+                        "required": ["title"]
                     }
                 }
             }
         }),
         json!({
             "name": "mindle_focus",
-            "description": "Bring Mindle to the foreground and focus a task or idea by ID. Use after creating or updating a plan so the user can see it.",
+            "description": "Bring Mindle to the foreground and focus a task, idea or note by ID. Use after creating or updating a plan so the user can see it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["task", "idea"] },
+                    "kind": { "type": "string", "enum": ["task", "idea", "note"] },
                     "id": { "type": "string" }
                 },
                 "required": ["kind"]

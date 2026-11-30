@@ -4,6 +4,7 @@ mod app;
 mod bridge;
 mod ideas;
 mod model;
+mod notes;
 mod theme;
 mod versioning;
 

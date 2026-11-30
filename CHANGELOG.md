@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.0 — 2026-11-30
+
+### Added
+
+- Notes workspace with a searchable note list, focused editor, pinning, colors and autosave
+- Notes are included in version-history snapshots and restore
+- Agent bridge support for notes: `get_notes`, `add_note`, `update_note`, `delete_note`
+- Notes can be included in a full `mindle_replace_plan`
+- Note summaries in `mindle_get_plan`, plus note focus support
+
+### Changed
+
+- Workspace switcher now has Tasks, Ideas and Notes (`Ctrl 1` / `2` / `3`)
+- Help card includes the Notes shortcuts
+
 ## 1.2.0 — 2026-11-29
 
 ### Added

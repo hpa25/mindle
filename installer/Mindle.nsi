@@ -1,4 +1,4 @@
-; Mindle 1.2.0 per-user installer
+; Mindle 1.3.0 per-user installer
 ; Compile from the project root with:
 ;   makensis installer\Mindle.nsi
 
@@ -7,19 +7,19 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 Name "Mindle"
-OutFile "..\release\Mindle-Setup-1.2.0.exe"
+OutFile "..\release\Mindle-Setup-1.3.0.exe"
 InstallDir "$LOCALAPPDATA\Programs\Mindle"
 InstallDirRegKey HKCU "Software\Mindle" "InstallDir"
 Icon "..\assets\mindle.ico"
 UninstallIcon "..\assets\mindle.ico"
 BrandingText "Mindle"
 
-VIProductVersion "1.2.0.0"
+VIProductVersion "1.3.0.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Mindle"
 VIAddVersionKey /LANG=1033 "CompanyName" "Mindle"
 VIAddVersionKey /LANG=1033 "FileDescription" "Mindle Setup"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.2.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.2.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.3.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.3.0"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 Mindle"
 VIAddVersionKey /LANG=1033 "Comments" "Per-user installer. Boards stay in the user's AppData folder."
 
@@ -29,7 +29,7 @@ VIAddVersionKey /LANG=1033 "Comments" "Per-user installer. Boards stay in the us
 !define MUI_ICON "..\assets\mindle.ico"
 !define MUI_UNICON "..\assets\mindle.ico"
 !define MUI_WELCOMEPAGE_TITLE "Install Mindle"
-!define MUI_WELCOMEPAGE_TEXT "A calm, native to-do mindmap and idea board for Windows.$\r$\n$\r$\nMindle installs for your Windows account and does not need administrator rights. Tasks, ideas, and local version history stay in your own AppData folder."
+!define MUI_WELCOMEPAGE_TEXT "A calm, native to-do mindmap, idea board and notes app for Windows.$\r$\n$\r$\nMindle installs for your Windows account and does not need administrator rights. Tasks, ideas, notes, and local version history stay in your own AppData folder."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Mindle.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch Mindle"
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\README.md"
@@ -72,7 +72,7 @@ Section "Mindle" SecMain
 
   WriteRegStr HKCU "Software\Mindle" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "DisplayName" "Mindle"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "DisplayVersion" "1.2.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "DisplayVersion" "1.3.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "Publisher" "Mindle"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "DisplayIcon" "$INSTDIR\Mindle.exe,0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mindle" "InstallLocation" "$INSTDIR"

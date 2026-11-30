@@ -1,6 +1,7 @@
 use crate::bridge;
 use crate::ideas::{IdeaBoard, IdeaSaveFile, IDEA_BASE_HEIGHT, IDEA_WIDTH};
 use crate::model::{clamp, clean_text, is_hex, Board, SaveFile, ViewData, PALETTE};
+use crate::notes::{self, NotesBoard};
 use crate::theme::{self, alpha, font, hex, mix, scale_alpha, Colors, Icon};
 use crate::versioning::{self, VersionEntry, VersionStatus};
 use eframe::egui::{
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const H_GAP: f32 = 64.0;
 const V_GAP: f32 = 22.0;
@@ -26,6 +27,7 @@ const IDEA_INSPECTOR_W: f32 = 286.0;
 enum Workspace {
     Tasks,
     Ideas,
+    Notes,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +156,8 @@ struct AgentPlanInput {
     tasks: Vec<AgentTaskInput>,
     #[serde(default)]
     ideas: Vec<AgentIdeaInput>,
+    #[serde(default)]
+    notes: Option<Vec<AgentNoteInput>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -182,6 +186,20 @@ struct AgentIdeaInput {
     links: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct AgentNoteInput {
+    #[serde(default)]
+    #[allow(dead_code)]
+    id: Option<String>,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    pinned: bool,
+}
+
 pub struct MindleApp {
     board: Board,
     history: Vec<Board>,
@@ -189,6 +207,10 @@ pub struct MindleApp {
     idea_board: IdeaBoard,
     idea_history: Vec<IdeaBoard>,
     idea_future: Vec<IdeaBoard>,
+    notes_board: NotesBoard,
+    notes_history: Vec<NotesBoard>,
+    notes_future: Vec<NotesBoard>,
+    notes_focus_title: bool,
     workspace: Workspace,
     task_view: View,
     idea_view: View,
@@ -299,6 +321,20 @@ impl MindleApp {
 
         let bridge = bridge::start(&app_dir().join("bridge.json")).ok();
 
+        let loaded_notes = load_notes_from_disk();
+        let mut notes_board = NotesBoard::seed();
+        match loaded_notes {
+            Ok(Some(saved)) => notes_board = saved,
+            Ok(None) => {}
+            Err(err) => {
+                let message = match startup_error {
+                    Some(existing) => format!("{existing} {err}"),
+                    None => err,
+                };
+                startup_error = Some(message);
+            }
+        }
+
         let mut app = Self {
             board,
             history: Vec::new(),
@@ -306,6 +342,10 @@ impl MindleApp {
             idea_board,
             idea_history: Vec::new(),
             idea_future: Vec::new(),
+            notes_board,
+            notes_history: Vec::new(),
+            notes_future: Vec::new(),
+            notes_focus_title: false,
             workspace: Workspace::Tasks,
             task_view: View {
                 pan: Vec2::ZERO,
@@ -381,7 +421,7 @@ impl MindleApp {
             });
         } else if !app.seen_hint {
             toast = Some(Toast {
-                text: "Right-click a card for actions. Tab adds a subtask. ? shows all shortcuts."
+                text: "Use the top-bar switcher for Tasks, Ideas and Notes. ? shows all shortcuts."
                     .into(),
                 created: Instant::now(),
                 duration: Duration::from_secs(8),
@@ -472,6 +512,21 @@ impl MindleApp {
         }
     }
 
+    fn save_notes(&mut self) {
+        match self.notes_board.to_json() {
+            Ok(json) => {
+                let path = notes_path();
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(err) = std::fs::write(&path, json) {
+                    self.toast(format!("Could not save notes: {err}"));
+                }
+            }
+            Err(err) => self.toast(format!("Could not serialize notes: {err}")),
+        }
+    }
+
     fn save_settings(&self) {
         let settings = Settings {
             dark: Some(self.theme_dark),
@@ -514,10 +569,19 @@ impl MindleApp {
         self.idea_future.clear();
     }
 
+    fn record_notes_history(&mut self) {
+        self.notes_history.push(self.notes_board.clone());
+        if self.notes_history.len() > 80 {
+            self.notes_history.remove(0);
+        }
+        self.notes_future.clear();
+    }
+
     fn record_history(&mut self) {
         match self.workspace {
             Workspace::Tasks => self.record_task_history(),
             Workspace::Ideas => self.record_idea_history(),
+            Workspace::Notes => self.record_notes_history(),
         }
     }
 
@@ -555,6 +619,15 @@ impl MindleApp {
                 self.idea_editing = None;
                 self.link_source = None;
                 self.save_ideas();
+            }
+            Workspace::Notes => {
+                if self.notes_history.is_empty() {
+                    return;
+                }
+                let previous = self.notes_history.pop().unwrap();
+                self.notes_future.push(self.notes_board.clone());
+                self.notes_board = previous;
+                self.save_notes();
             }
         }
     }
@@ -594,14 +667,23 @@ impl MindleApp {
                 self.link_source = None;
                 self.save_ideas();
             }
+            Workspace::Notes => {
+                if self.notes_future.is_empty() {
+                    return;
+                }
+                let next = self.notes_future.pop().unwrap();
+                self.notes_history.push(self.notes_board.clone());
+                self.notes_board = next;
+                self.save_notes();
+            }
         }
     }
 
     fn refresh_search(&mut self) {
-        let marker = if self.workspace == Workspace::Ideas {
-            "ideas:"
-        } else {
-            "tasks:"
+        let marker = match self.workspace {
+            Workspace::Tasks => "tasks:",
+            Workspace::Ideas => "ideas:",
+            Workspace::Notes => "notes:",
         };
         let cache_key = format!("{marker}{}", self.search);
         if cache_key == self.last_search {
@@ -662,6 +744,32 @@ impl MindleApp {
                     });
                     hits
                 }
+                Workspace::Notes => {
+                    let mut hits: Vec<String> = self
+                        .notes_board
+                        .notes
+                        .values()
+                        .filter(|note| {
+                            note.title.to_lowercase().contains(&query)
+                                || note.body.to_lowercase().contains(&query)
+                        })
+                        .map(|note| note.id.clone())
+                        .collect();
+                    hits.sort_by(|a, b| {
+                        let ta = self
+                            .notes_board
+                            .note(a)
+                            .map(|n| n.title.to_lowercase())
+                            .unwrap_or_default();
+                        let tb = self
+                            .notes_board
+                            .note(b)
+                            .map(|n| n.title.to_lowercase())
+                            .unwrap_or_default();
+                        ta.cmp(&tb)
+                    });
+                    hits
+                }
             }
         };
     }
@@ -680,10 +788,15 @@ impl MindleApp {
             .and_then(|id| self.search_hits.iter().position(|h| h == id));
         let next = current.map(|i| (i + 1) % self.search_hits.len()).unwrap_or(0);
         let id = self.search_hits[next].clone();
-        self.selected = Some(id.clone());
+        match self.workspace {
+            Workspace::Tasks => self.selected = Some(id.clone()),
+            Workspace::Ideas => self.selected = Some(id.clone()),
+            Workspace::Notes => self.notes_board.select(&id),
+        }
         match self.workspace {
             Workspace::Tasks => self.center_node(&id, None, None),
             Workspace::Ideas => self.center_idea(&id, None, None),
+            Workspace::Notes => {}
         }
     }
 
@@ -944,6 +1057,10 @@ impl MindleApp {
             self.handle_idea_shortcuts(ctx);
             return;
         }
+        if self.workspace == Workspace::Notes {
+            self.handle_notes_shortcuts(ctx);
+            return;
+        }
 
         let command = ctx.input(|i| i.modifiers.command);
         if command {
@@ -975,6 +1092,11 @@ impl MindleApp {
             if ctx.input(|i| i.key_pressed(Key::Num2)) {
                 ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num2));
                 self.switch_workspace(Workspace::Ideas);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num3)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num3));
+                self.switch_workspace(Workspace::Notes);
                 return;
             }
             return;
@@ -1887,6 +2009,8 @@ impl MindleApp {
                     Align2::LEFT_CENTER,
                     if self.workspace == Workspace::Ideas {
                         "IDEA MINDMAP"
+                    } else if self.workspace == Workspace::Notes {
+                        "PROJECT NOTES"
                     } else {
                         "TO-DO MINDMAP"
                     },
@@ -1897,7 +2021,7 @@ impl MindleApp {
                 // Workspace switcher.
                 let switch_rect = Rect::from_min_size(
                     Pos2::new(rect.left() + 174.0, rect.top() + 15.0),
-                    Vec2::new(158.0, 34.0),
+                    Vec2::new(204.0, 34.0),
                 );
                 painter.rect_filled(switch_rect, Rounding::same(10.0), c.card);
                 painter.rect_stroke(
@@ -1905,17 +2029,18 @@ impl MindleApp {
                     Rounding::same(10.0),
                     Stroke::new(1.0_f32, c.line),
                 );
-                let half = switch_rect.width() * 0.5;
+                let third = switch_rect.width() / 3.0;
                 for (index, (label, workspace)) in [
                     ("Tasks", Workspace::Tasks),
                     ("Ideas", Workspace::Ideas),
+                    ("Notes", Workspace::Notes),
                 ]
                 .iter()
                 .enumerate()
                 {
                     let tab_rect = Rect::from_min_size(
-                        Pos2::new(switch_rect.left() + half * index as f32, switch_rect.top()),
-                        Vec2::new(half, switch_rect.height()),
+                        Pos2::new(switch_rect.left() + third * index as f32, switch_rect.top()),
+                        Vec2::new(third, switch_rect.height()),
                     );
                     let selected = self.workspace == *workspace;
                     let response = if interactive {
@@ -1957,7 +2082,7 @@ impl MindleApp {
                 }
 
                 // Search field.
-                let search_w = (rect.width() - 700.0).clamp(240.0, 400.0);
+                let search_w = (rect.width() - 780.0).clamp(200.0, 360.0);
                 let search_rect = Rect::from_center_size(
                     Pos2::new(rect.center().x, rect.top() + 32.0),
                     Vec2::new(search_w, 38.0),
@@ -2005,10 +2130,10 @@ impl MindleApp {
                             .frame(false)
                             .font(font(13.0, false))
                             .text_color(c.ink)
-                            .hint_text(if self.workspace == Workspace::Ideas {
-                                "Find an idea..."
-                            } else {
-                                "Find a task..."
+                            .hint_text(match self.workspace {
+                                Workspace::Tasks => "Find a task...",
+                                Workspace::Ideas => "Find an idea...",
+                                Workspace::Notes => "Find a note...",
                             })
                             .margin(Vec2::new(0.0, 1.0)),
                     );
@@ -2024,10 +2149,10 @@ impl MindleApp {
                     self.search_focused = response.has_focus();
                 } else {
                     let text = if self.search.is_empty() {
-                        if self.workspace == Workspace::Ideas {
-                            "Find an idea...".to_string()
-                        } else {
-                            "Find a task...".to_string()
+                        match self.workspace {
+                            Workspace::Tasks => "Find a task...".to_string(),
+                            Workspace::Ideas => "Find an idea...".to_string(),
+                            Workspace::Notes => "Find a note...".to_string(),
                         }
                     } else {
                         self.search.clone()
@@ -2126,7 +2251,7 @@ impl MindleApp {
                         ],
                         Stroke::new(1.0_f32, c.line),
                     );
-                    if top_action(ui, tidy_rect, "tidy-action", Icon::Layout, true, c, "Tidy layout (L)") {
+                    if top_action(ui, tidy_rect, "tidy-action", Icon::Layout, self.workspace != Workspace::Notes, c, "Tidy layout (L)") {
                         click.tidy = true;
                     }
                     painter.line_segment(
@@ -2161,7 +2286,7 @@ impl MindleApp {
                 } else {
                     draw_plain_icon_button(&painter, undo_rect, Icon::Undo, !self.history.is_empty(), false, c);
                     draw_plain_icon_button(&painter, redo_rect, Icon::Redo, !self.future.is_empty(), false, c);
-                    draw_plain_icon_button(&painter, tidy_rect, Icon::Layout, true, false, c);
+                    draw_plain_icon_button(&painter, tidy_rect, Icon::Layout, self.workspace != Workspace::Notes, false, c);
                     draw_plain_icon_button(&painter, theme_rect, if self.theme_dark { Icon::Sun } else { Icon::Moon }, true, false, c);
                     draw_plain_icon_button(&painter, menu_rect, Icon::More, true, false, c);
                 }
@@ -2171,6 +2296,10 @@ impl MindleApp {
     }
 
     fn show_canvas(&mut self, ctx: &egui::Context, c: &Colors) {
+        if self.workspace == Workspace::Notes {
+            self.show_notes_canvas(ctx, c);
+            return;
+        }
         if self.workspace == Workspace::Ideas {
             self.show_idea_canvas(ctx, c);
             return;
@@ -2294,6 +2423,7 @@ impl MindleApp {
         let hit = match self.workspace {
             Workspace::Tasks => self.hit_test(pos).body,
             Workspace::Ideas => self.idea_hit_test(pos).body,
+            Workspace::Notes => None,
         };
         if let Some(id) = hit {
             self.selected = Some(id.clone());
@@ -2788,7 +2918,7 @@ impl MindleApp {
     }
 
     fn show_zoom(&mut self, ctx: &egui::Context, c: &Colors) {
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.workspace == Workspace::Notes {
             self.zoom_rect = Rect::NOTHING;
             return;
         }
@@ -2853,6 +2983,7 @@ impl MindleApp {
             match self.workspace {
                 Workspace::Tasks => self.fit_view(),
                 Workspace::Ideas => self.fit_idea_view(),
+                Workspace::Notes => {}
             }
         }
         if click_reset {
@@ -3057,20 +3188,27 @@ impl MindleApp {
                     })
                     .show(ui, |ui| {
                         ui.set_width(230.0);
-                        menu_item(
-                            ui,
-                            c,
-                            Icon::Layout,
-                            if self.workspace == Workspace::Ideas { "Tidy ideas" } else { "Tidy layout" },
-                            Some("L"),
-                            false,
-                            &mut action,
-                            "tidy",
-                        );
+                        if self.workspace == Workspace::Notes {
+                            menu_item(ui, c, Icon::Plus, "New note", Some("Ctrl N"), false, &mut action, "note-new");
+                        } else {
+                            menu_item(
+                                ui,
+                                c,
+                                Icon::Layout,
+                                if self.workspace == Workspace::Ideas { "Tidy ideas" } else { "Tidy layout" },
+                                Some("L"),
+                                false,
+                                &mut action,
+                                "tidy",
+                            );
+                        }
                         menu_item(ui, c, Icon::Branch, "Version history...", None, false, &mut action, "history");
                         menu_item(ui, c, Icon::Sparkle, "Connect agents...", None, false, &mut action, "agents");
                         menu_separator(ui, c);
-                        if self.workspace == Workspace::Ideas {
+                        if self.workspace == Workspace::Notes {
+                            menu_item(ui, c, Icon::Download, "Export notes...", None, false, &mut action, "export-notes");
+                            menu_item(ui, c, Icon::Upload, "Import notes...", None, false, &mut action, "import-notes");
+                        } else if self.workspace == Workspace::Ideas {
                             menu_item(ui, c, Icon::Download, "Export ideas...", None, false, &mut action, "export-ideas");
                             menu_item(ui, c, Icon::Upload, "Import ideas...", None, false, &mut action, "import-ideas");
                         } else {
@@ -3079,7 +3217,9 @@ impl MindleApp {
                         }
                         menu_separator(ui, c);
                         menu_item(ui, c, Icon::Keyboard, "Keyboard shortcuts", Some("?"), false, &mut action, "help");
-                        if self.workspace == Workspace::Ideas {
+                        if self.workspace == Workspace::Notes {
+                            menu_item(ui, c, Icon::Sparkle, "Load starter notes", None, false, &mut action, "starter-notes");
+                        } else if self.workspace == Workspace::Ideas {
                             menu_item(ui, c, Icon::Sparkle, "Load starter ideas", None, false, &mut action, "starter-ideas");
                             menu_item(ui, c, Icon::Trash, "Clear ideas", None, true, &mut action, "clear-ideas");
                         } else {
@@ -3118,12 +3258,17 @@ impl MindleApp {
                 "tidy" => match self.workspace {
                     Workspace::Tasks => self.tidy_board(),
                     Workspace::Ideas => self.tidy_ideas(),
+                    Workspace::Notes => {}
                 },
                 "history" => self.open_history(),
                 "agents" => {
                     self.agents_open = true;
                     self.history_open = false;
                 }
+                "note-new" => self.add_note(),
+                "export-notes" => self.export_notes(),
+                "import-notes" => self.import_notes(),
+                "starter-notes" => self.load_starter_notes(),
                 "export" => self.export_board(),
                 "import" => self.import_board(),
                 "export-ideas" => self.export_ideas(),
@@ -3178,6 +3323,10 @@ impl MindleApp {
                                     .selected
                                     .as_deref()
                                     .and_then(|id| self.idea_board.node(id))
+                                    .and_then(|n| n.color.clone()),
+                                Workspace::Notes => self
+                                    .notes_board
+                                    .selected_note()
                                     .and_then(|n| n.color.clone()),
                             };
                             let inherit = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
@@ -3234,6 +3383,15 @@ impl MindleApp {
                             self.record_history();
                             self.idea_board.set_color(&id, color.as_deref());
                             self.save_ideas();
+                        }
+                    }
+                    Workspace::Notes => {
+                        if let Some(note) = self.notes_board.selected_note() {
+                            if note.color != color {
+                                self.record_notes_history();
+                                self.notes_board.set_color(&id, color.as_deref());
+                                self.save_notes();
+                            }
                         }
                     }
                 }
@@ -3424,7 +3582,7 @@ impl MindleApp {
         ));
         painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(8, 9, 12, 132));
         let (w, h) = match modal.kind {
-            ModalKind::Help => (560.0, 614.0),
+            ModalKind::Help => (560.0, 640.0),
             _ => (460.0, 254.0),
         };
         let card = Rect::from_center_size(screen.center(), Vec2::new(w, h));
@@ -3573,6 +3731,7 @@ impl MindleApp {
                     ("Rename selected", "F2 / double-click"),
                     ("Add subtask / connected idea", "Tab"),
                     ("Add task / free idea", "Enter"),
+                    ("New note", "Ctrl N"),
                     ("Check / uncheck a task", "Space"),
                     ("Connect two ideas", "Link button"),
                     ("Delete selected", "Delete / Backspace"),
@@ -3588,7 +3747,7 @@ impl MindleApp {
                     ("Fit canvas to screen", "F"),
                     ("Search cards or ideas", "Ctrl K"),
                     ("Undo / redo", "Ctrl Z / Ctrl Shift Z"),
-                    ("Switch Tasks / Ideas", "Ctrl 1 / Ctrl 2"),
+                    ("Switch Tasks / Ideas / Notes", "Ctrl 1 / 2 / 3"),
                 ],
             ),
         ];
@@ -3644,6 +3803,7 @@ impl MindleApp {
             match self.workspace {
                 Workspace::Tasks => self.save_board(),
                 Workspace::Ideas => self.save_ideas(),
+                Workspace::Notes => self.save_notes(),
             }
         }
         if self.toast.is_some() {
@@ -3663,11 +3823,13 @@ impl MindleApp {
         match self.workspace {
             Workspace::Tasks => self.task_view = self.view,
             Workspace::Ideas => self.idea_view = self.view,
+            Workspace::Notes => {}
         }
         self.workspace = workspace;
         self.view = match workspace {
             Workspace::Tasks => self.task_view,
             Workspace::Ideas => self.idea_view,
+            Workspace::Notes => self.view,
         };
         self.selected = None;
         self.hovered_node = None;
@@ -3675,6 +3837,7 @@ impl MindleApp {
         self.editing = None;
         self.idea_editing = None;
         self.link_source = None;
+        self.notes_focus_title = false;
         self.context_menu = None;
         self.color_open = false;
         self.menu_open = false;
@@ -3689,12 +3852,14 @@ impl MindleApp {
         }
         self.save_board();
         self.save_ideas();
+        self.save_notes();
     }
 
     fn can_undo(&self) -> bool {
         match self.workspace {
             Workspace::Tasks => !self.history.is_empty(),
             Workspace::Ideas => !self.idea_history.is_empty(),
+            Workspace::Notes => !self.notes_history.is_empty(),
         }
     }
 
@@ -3702,6 +3867,7 @@ impl MindleApp {
         match self.workspace {
             Workspace::Tasks => !self.future.is_empty(),
             Workspace::Ideas => !self.idea_future.is_empty(),
+            Workspace::Notes => !self.notes_future.is_empty(),
         }
     }
 
@@ -3840,6 +4006,11 @@ impl MindleApp {
             if ctx.input(|i| i.key_pressed(Key::Num2)) {
                 ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num2));
                 self.switch_workspace(Workspace::Ideas);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num3)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num3));
+                self.switch_workspace(Workspace::Notes);
                 return;
             }
             return;
@@ -5193,7 +5364,7 @@ impl MindleApp {
                     });
                 ui.label(
                     egui::RichText::new(
-                        "Snapshots include both the Tasks and Ideas boards. Restoring keeps your current state in undo.",
+                        "Snapshots include Tasks, Ideas and Notes. Restoring keeps your current state in undo.",
                     )
                     .font(font(9.0, false))
                     .color(c.muted),
@@ -5205,9 +5376,10 @@ impl MindleApp {
                 HistoryAction::Commit => {
                     let board_json = self.board.to_json(Some(self.view_data()));
                     let ideas_json = self.idea_board.to_json(Some(self.idea_view_data()));
-                    match (board_json, ideas_json) {
-                        (Ok(board_json), Ok(ideas_json)) => {
-                            match versioning::commit(&app_dir(), &board_json, &ideas_json) {
+                    let notes_json = self.notes_board.to_json();
+                    match (board_json, ideas_json, notes_json) {
+                        (Ok(board_json), Ok(ideas_json), Ok(notes_json)) => {
+                            match versioning::commit(&app_dir(), &board_json, &ideas_json, &notes_json) {
                                 Ok(next) => {
                                     self.history_status = Some(next);
                                     self.toast("Snapshot committed");
@@ -5215,7 +5387,7 @@ impl MindleApp {
                                 Err(err) => self.toast(format!("Snapshot failed: {err}")),
                             }
                         }
-                        _ => self.toast("Could not serialize the boards"),
+                        _ => self.toast("Could not serialize the boards and notes"),
                     }
                 }
                 HistoryAction::Refresh => {
@@ -5223,17 +5395,25 @@ impl MindleApp {
                 }
                 HistoryAction::OpenFolder => versioning::open_folder(&app_dir()),
                 HistoryAction::Restore(entry) => match versioning::restore(&app_dir(), &entry) {
-                    Ok((board_json, ideas_json)) => {
+                    Ok((board_json, ideas_json, notes_json)) => {
                         let board = Board::from_json(&board_json);
                         let ideas = IdeaBoard::from_json(&ideas_json);
-                        match (board, ideas) {
-                            (Ok(board), Ok(ideas)) => {
+                        let notes = if notes_json.trim().is_empty() {
+                            Ok(self.notes_board.clone())
+                        } else {
+                            NotesBoard::from_json(&notes_json)
+                        };
+                        match (board, ideas, notes) {
+                            (Ok(board), Ok(ideas), Ok(notes)) => {
                                 self.history.push(self.board.clone());
                                 self.future.clear();
                                 self.idea_history.push(self.idea_board.clone());
                                 self.idea_future.clear();
+                                self.notes_history.push(self.notes_board.clone());
+                                self.notes_future.clear();
                                 self.board = board;
                                 self.idea_board = ideas;
+                                self.notes_board = notes;
                                 self.selected = None;
                                 self.editing = None;
                                 self.idea_editing = None;
@@ -5243,10 +5423,15 @@ impl MindleApp {
                                 self.fit_pending = true;
                                 self.save_board();
                                 self.save_ideas();
+                                self.save_notes();
                                 self.toast("Snapshot restored — Ctrl Z to undo");
                             }
-                            (board, ideas) => {
-                                let err = board.err().or_else(|| ideas.err()).unwrap_or_default();
+                            (board, ideas, notes) => {
+                                let err = board
+                                    .err()
+                                    .or_else(|| ideas.err())
+                                    .or_else(|| notes.err())
+                                    .unwrap_or_default();
                                 self.toast(format!("Snapshot is invalid: {err}"));
                             }
                         }
@@ -5374,17 +5559,38 @@ impl MindleApp {
                 })
             })
             .collect();
+        let notes: Vec<Value> = self
+            .notes_board
+            .ordered_ids()
+            .into_iter()
+            .filter_map(|id| self.notes_board.note(&id))
+            .map(|note| {
+                json!({
+                    "id": note.id,
+                    "title": note.title,
+                    "preview": notes::preview(note),
+                    "pinned": note.pinned,
+                    "updated_at": note.updated_at,
+                })
+            })
+            .collect();
         let (total, done) = self.board.board_stats();
         json!({
             "project": self.board.node(&self.board.root_id).map(|n| n.text.clone()).unwrap_or_default(),
-            "workspace": if self.workspace == Workspace::Ideas { "ideas" } else { "tasks" },
+            "workspace": match self.workspace {
+                Workspace::Tasks => "tasks",
+                Workspace::Ideas => "ideas",
+                Workspace::Notes => "notes",
+            },
             "tasks": tasks,
             "ideas": ideas,
+            "notes": notes,
             "stats": {
                 "tasks": total,
                 "done": done,
                 "ideas": self.idea_board.len(),
                 "links": self.idea_board.link_count(),
+                "notes": self.notes_board.len(),
             },
             "bridge": self.bridge.as_ref().map(|b| b.url().to_string()),
             "version": env!("CARGO_PKG_VERSION"),
@@ -5406,6 +5612,26 @@ impl MindleApp {
         for child in self.board.children_ids(id) {
             self.collect_agent_tasks(&child, depth + 1, out);
         }
+    }
+
+    fn agent_notes_value(&self) -> Value {
+        let notes: Vec<Value> = self
+            .notes_board
+            .ordered_ids()
+            .into_iter()
+            .filter_map(|id| self.notes_board.note(&id))
+            .map(|note| {
+                json!({
+                    "id": note.id,
+                    "title": note.title,
+                    "body": note.body,
+                    "color": note.color,
+                    "pinned": note.pinned,
+                    "updated_at": note.updated_at,
+                })
+            })
+            .collect();
+        json!({ "notes": notes })
     }
 
     fn apply_agent_command(
@@ -5658,6 +5884,25 @@ impl MindleApp {
                 self.record_idea_history();
                 self.board = board;
                 self.idea_board = ideas;
+                if let Some(note_inputs) = &input.notes {
+                    let mut notes_board = NotesBoard::empty();
+                    for note in note_inputs {
+                        let id = notes_board.create(&note.title, &note.body);
+                        if let Some(color) = note.color.as_deref().filter(|c| is_hex(c)) {
+                            notes_board.set_color(&id, Some(color));
+                        }
+                        if note.pinned {
+                            let pinned = notes_board.note(&id).map(|n| n.pinned).unwrap_or(false);
+                            if !pinned {
+                                notes_board.toggle_pin(&id);
+                            }
+                        }
+                    }
+                    notes_board.selected = notes_board.ordered_ids().first().cloned();
+                    self.record_notes_history();
+                    self.notes_board = notes_board;
+                    self.save_notes();
+                }
                 self.selected = None;
                 self.editing = None;
                 self.idea_editing = None;
@@ -5670,11 +5915,77 @@ impl MindleApp {
                 self.toast("Agent plan loaded");
                 Ok(json!({ "plan": self.agent_plan_value() }))
             }
+            "get_notes" => Ok(self.agent_notes_value()),
+            "add_note" => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Untitled note");
+                let body = args.get("body").and_then(Value::as_str).unwrap_or("");
+                let color = args
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .filter(|c| is_hex(c));
+                let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                self.record_notes_history();
+                let id = self.notes_board.create(title, body);
+                if let Some(color) = color {
+                    self.notes_board.set_color(&id, Some(color));
+                }
+                if pinned && !self.notes_board.note(&id).map(|n| n.pinned).unwrap_or(false) {
+                    self.notes_board.toggle_pin(&id);
+                }
+                self.save_notes();
+                Ok(json!({ "id": id, "plan": self.agent_plan_value() }))
+            }
+            "update_note" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "A note id is required.".to_string())?
+                    .to_string();
+                if !self.notes_board.notes.contains_key(&id) {
+                    return Err("Note not found.".into());
+                }
+                self.record_notes_history();
+                if let Some(title) = args.get("title").and_then(Value::as_str) {
+                    self.notes_board.set_title(&id, title);
+                }
+                if let Some(body) = args.get("body").and_then(Value::as_str) {
+                    self.notes_board.set_body(&id, body);
+                }
+                if let Some(color) = args.get("color") {
+                    self.notes_board
+                        .set_color(&id, color.as_str().filter(|c| is_hex(c)));
+                }
+                if let Some(pinned) = args.get("pinned").and_then(Value::as_bool) {
+                    let current = self.notes_board.note(&id).map(|n| n.pinned).unwrap_or(false);
+                    if current != pinned {
+                        self.notes_board.toggle_pin(&id);
+                    }
+                }
+                self.save_notes();
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
+            "delete_note" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "A note id is required.".to_string())?;
+                if !self.notes_board.notes.contains_key(id) {
+                    return Err("Note not found.".into());
+                }
+                self.record_notes_history();
+                self.notes_board.delete(id);
+                self.save_notes();
+                Ok(json!({ "plan": self.agent_plan_value() }))
+            }
             "focus" => {
                 let kind = args.get("kind").and_then(Value::as_str).unwrap_or("task");
                 let id = args.get("id").and_then(Value::as_str);
                 match kind {
                     "ideas" | "idea" => self.switch_workspace(Workspace::Ideas),
+                    "notes" | "note" => self.switch_workspace(Workspace::Notes),
                     _ => self.switch_workspace(Workspace::Tasks),
                 }
                 if let Some(id) = id {
@@ -5689,6 +6000,11 @@ impl MindleApp {
                             if self.idea_board.nodes.contains_key(id) {
                                 self.selected = Some(id.to_string());
                                 self.center_idea(id, None, None);
+                            }
+                        }
+                        Workspace::Notes => {
+                            if self.notes_board.notes.contains_key(id) {
+                                self.notes_board.select(id);
                             }
                         }
                     }
@@ -5845,13 +6161,432 @@ impl MindleApp {
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(
-                        "Add the server, restart the harness, then ask it to read the Mindle plan or replace it with a project map. Tools: get_plan, set_project, add_task, update_task, add_idea, update_idea, link_ideas, replace_plan, focus.",
+                        "Add the server, restart the harness, then ask it to read the Mindle plan or replace it with a project map. Tools: get_plan, get_notes, set_project, add_task, update_task, add_idea, update_idea, link_ideas, add_note, update_note, replace_plan, focus.",
                     )
                     .font(font(9.5, false))
                     .color(c.muted),
                 );
             });
         self.agents_open = open;
+    }
+
+    fn add_note(&mut self) {
+        self.record_notes_history();
+        let id = self.notes_board.create("Untitled note", "");
+        self.notes_board.select(&id);
+        self.notes_focus_title = true;
+        self.save_notes();
+    }
+
+    fn delete_note(&mut self) {
+        let Some(id) = self.notes_board.selected.clone() else {
+            return;
+        };
+        if !self.notes_board.notes.contains_key(&id) {
+            return;
+        }
+        self.record_notes_history();
+        self.notes_board.delete(&id);
+        self.save_notes();
+        self.toast("Note deleted");
+    }
+
+    fn handle_notes_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.history_open || self.agents_open {
+            return;
+        }
+        let command = ctx.input(|i| i.modifiers.command);
+        if command {
+            let redo = ctx.input(|i| i.key_pressed(Key::Z) && i.modifiers.shift)
+                || ctx.input(|i| i.key_pressed(Key::Y));
+            if redo {
+                ctx.input_mut(|i| {
+                    i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+                    i.consume_key(Modifiers::COMMAND, Key::Y);
+                });
+                self.redo();
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Z)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
+                self.undo();
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::K)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K));
+                self.focus_search = true;
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::N)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
+                self.add_note();
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num1)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num1));
+                self.switch_workspace(Workspace::Tasks);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num2)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num2));
+                self.switch_workspace(Workspace::Ideas);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num3)) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num3));
+                self.switch_workspace(Workspace::Notes);
+                return;
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            if self.menu_open {
+                self.menu_open = false;
+            } else if !self.search.is_empty() {
+                self.clear_search(false, ctx);
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Questionmark)) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Questionmark));
+            self.modal = Some(ModalState {
+                kind: ModalKind::Help,
+            });
+        }
+    }
+
+    fn show_notes_canvas(&mut self, ctx: &egui::Context, c: &Colors) {
+        self.handle_global_keys(ctx);
+        self.refresh_search();
+        self.close_popups_on_press(ctx);
+        egui::SidePanel::left("notes-list")
+            .exact_width(300.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(c.header)
+                    .inner_margin(Margin::symmetric(14.0, 16.0)),
+            )
+            .show(ctx, |ui| self.show_notes_list(ui, c));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(c.bg))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(c.card)
+                    .stroke(Stroke::new(1.0_f32, c.line))
+                    .rounding(Rounding::same(16.0))
+                    .inner_margin(Margin::symmetric(24.0, 20.0))
+                    .show(ui, |ui| self.show_note_editor(ui, c));
+            });
+
+        self.show_menu(ctx, c);
+        self.show_toast(ctx, c);
+        self.show_modal(ctx, c);
+    }
+
+    fn show_notes_list(&mut self, ui: &mut Ui, c: &Colors) {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("NOTES")
+                    .font(font(9.0, true))
+                    .color(c.muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("+ New")
+                                .font(font(10.0, true))
+                                .color(c.ink),
+                        )
+                        .fill(c.card)
+                        .stroke(Stroke::new(1.0_f32, c.line)),
+                    )
+                    .clicked()
+                {
+                    self.add_note();
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let searching = !self.search.trim().is_empty();
+        let mut ids = self.notes_board.ordered_ids();
+        if searching {
+            ids.retain(|id| self.search_hits.iter().any(|hit| hit == id));
+        }
+        if ids.is_empty() {
+            ui.add_space(14.0);
+            ui.label(
+                egui::RichText::new(if searching {
+                    "No notes match this search."
+                } else {
+                    "No notes yet."
+                })
+                .font(font(11.0, false))
+                .color(c.muted),
+            );
+            if !searching && ui.button("Write the first note").clicked() {
+                self.add_note();
+            }
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for id in ids {
+                    let Some(note) = self.notes_board.note(&id).cloned() else {
+                        continue;
+                    };
+                    let selected = self.notes_board.selected.as_deref() == Some(id.as_str());
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 76.0), Sense::click());
+                    if response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if response.clicked() {
+                        self.notes_board.select(&id);
+                    }
+                    if response.double_clicked() {
+                        self.notes_board.select(&id);
+                        self.notes_focus_title = true;
+                    }
+                    let fill = if selected {
+                        c.card
+                    } else if response.hovered() {
+                        mix(c.header, c.hover, 0.55)
+                    } else {
+                        c.header
+                    };
+                    ui.painter().rect_filled(rect.shrink(2.0), Rounding::same(10.0), fill);
+                    if selected {
+                        ui.painter().rect_stroke(
+                            rect.shrink(2.0),
+                            Rounding::same(10.0),
+                            Stroke::new(1.0_f32, c.line_strong),
+                        );
+                    }
+                    let dot = note
+                        .color
+                        .as_deref()
+                        .map(hex)
+                        .unwrap_or(if note.pinned { c.accent } else { c.line_strong });
+                    ui.painter().circle_filled(
+                        Pos2::new(rect.left() + 13.0, rect.top() + 18.0),
+                        3.2,
+                        dot,
+                    );
+                    let title_rect = Rect::from_min_max(
+                        Pos2::new(rect.left() + 23.0, rect.top() + 8.0),
+                        Pos2::new(rect.right() - (if note.pinned { 26.0 } else { 10.0 }), rect.top() + 30.0),
+                    );
+                    ui.painter().with_clip_rect(title_rect).text(
+                        title_rect.left_center(),
+                        Align2::LEFT_CENTER,
+                        &note.title,
+                        font(12.0, selected),
+                        c.ink,
+                    );
+                    if note.pinned {
+                        ui.painter().circle_filled(
+                            Pos2::new(rect.right() - 14.0, rect.top() + 18.0),
+                            3.0,
+                            c.accent,
+                        );
+                    }
+                    let preview_rect = Rect::from_min_max(
+                        Pos2::new(rect.left() + 23.0, rect.top() + 32.0),
+                        Pos2::new(rect.right() - 10.0, rect.top() + 52.0),
+                    );
+                    ui.painter().with_clip_rect(preview_rect).text(
+                        preview_rect.left_center(),
+                        Align2::LEFT_CENTER,
+                        notes::preview(&note),
+                        font(9.5, false),
+                        c.muted,
+                    );
+                    ui.painter().text(
+                        Pos2::new(rect.left() + 23.0, rect.bottom() - 13.0),
+                        Align2::LEFT_CENTER,
+                        format_note_time(note.updated_at),
+                        font(8.5, false),
+                        c.muted,
+                    );
+                }
+            });
+    }
+
+    fn show_note_editor(&mut self, ui: &mut Ui, c: &Colors) {
+        let Some(id) = self.notes_board.selected.clone() else {
+            ui.vertical_centered(|ui| {
+                ui.add_space(80.0);
+                ui.label(
+                    egui::RichText::new("A quiet place for context")
+                        .font(font(22.0, true))
+                        .color(c.ink),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Use Notes for the details that don't belong on a card: meeting notes, research, links, decisions, or an agent handoff.",
+                    )
+                    .font(font(12.0, false))
+                    .color(c.muted),
+                );
+                ui.add_space(14.0);
+                if ui.button("Write a note").clicked() {
+                    self.add_note();
+                }
+            });
+            return;
+        };
+        let Some(note) = self.notes_board.note(&id).cloned() else {
+            return;
+        };
+
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("NOTE")
+                    .font(font(9.0, true))
+                    .color(c.muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Delete")
+                                .font(font(10.0, true))
+                                .color(c.danger),
+                        )
+                        .fill(c.danger_soft),
+                    )
+                    .clicked()
+                {
+                    self.delete_note();
+                }
+                let pin_label = if note.pinned { "Pinned" } else { "Pin" };
+                if ui.selectable_label(note.pinned, pin_label).clicked() {
+                    self.record_notes_history();
+                    self.notes_board.toggle_pin(&id);
+                    self.save_notes();
+                }
+                for swatch in PALETTE.iter() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    ui.painter().circle_filled(rect.center(), 7.5, hex(swatch.hex));
+                    if resp.clicked() {
+                        self.record_notes_history();
+                        self.notes_board.set_color(&id, Some(swatch.hex));
+                        self.save_notes();
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        let mut title = note.title.clone();
+        let title_resp = ui.add(
+            TextEdit::singleline(&mut title)
+                .desired_width(f32::INFINITY)
+                .font(font(24.0, true))
+                .text_color(c.ink)
+                .hint_text("Note title...")
+                .margin(Vec2::new(0.0, 4.0)),
+        );
+        if self.notes_focus_title {
+            title_resp.request_focus();
+            self.notes_focus_title = false;
+        }
+        if title_resp.gained_focus() {
+            self.record_notes_history();
+        }
+        if title_resp.changed() {
+            self.notes_board.set_title(&id, &title);
+            self.save_notes();
+        }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} words  ·  edited {}",
+                    notes::word_count(&note.body),
+                    format_note_time(note.updated_at)
+                ))
+                .font(font(9.5, false))
+                .color(c.muted),
+            );
+        });
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        let mut body = note.body.clone();
+        let body_height = (ui.available_height() - 24.0).max(160.0);
+        let body_resp = ui.add_sized(
+            [ui.available_width(), body_height],
+            TextEdit::multiline(&mut body)
+                .desired_width(f32::INFINITY)
+                .font(font(13.0, false))
+                .text_color(c.ink_soft)
+                .hint_text("Write context, decisions, links, research...")
+                .margin(Vec2::new(10.0, 8.0)),
+        );
+        if body_resp.gained_focus() {
+            self.record_notes_history();
+        }
+        if body_resp.changed() {
+            self.notes_board.set_body(&id, &body);
+            self.save_notes();
+        }
+    }
+
+    fn export_notes(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Mindle notes", &["json"])
+            .set_file_name("mindle-notes.json")
+            .save_file()
+        else {
+            return;
+        };
+        match self.notes_board.to_json() {
+            Ok(json) => match std::fs::write(&path, json) {
+                Ok(()) => self.toast("Notes exported"),
+                Err(err) => self.toast(format!("Export failed: {err}")),
+            },
+            Err(err) => self.toast(format!("Export failed: {err}")),
+        }
+    }
+
+    fn import_notes(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Mindle notes", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                self.toast(format!("Could not read that file: {err}"));
+                return;
+            }
+        };
+        match NotesBoard::from_json(&text) {
+            Ok(board) => {
+                self.record_notes_history();
+                self.notes_board = board;
+                self.save_notes();
+                self.toast("Notes imported");
+            }
+            Err(err) => self.toast(format!("That isn't a Mindle notes file: {err}")),
+        }
+    }
+
+    fn load_starter_notes(&mut self) {
+        self.record_notes_history();
+        self.notes_board = NotesBoard::seed();
+        self.save_notes();
+        self.toast("Starter notes loaded");
     }
 
     fn show_idea_context_menu(&mut self, ctx: &egui::Context, c: &Colors) {
@@ -5971,6 +6706,7 @@ impl eframe::App for MindleApp {
                 match self.workspace {
                     Workspace::Tasks => self.tidy_board(),
                     Workspace::Ideas => self.tidy_ideas(),
+                    Workspace::Notes => {}
                 }
             }
             if top.theme {
@@ -6092,6 +6828,28 @@ fn open_app_folder() {
     }
 }
 
+fn format_note_time(ms: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let then = ms / 1000;
+    let secs = now.saturating_sub(then);
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3_600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3_600)
+    } else if secs < 604_800 {
+        format!("{}d ago", secs / 86_400)
+    } else if secs < 31_536_000 {
+        format!("{}w ago", secs / 604_800)
+    } else {
+        format!("{}y ago", secs / 31_536_000)
+    }
+}
+
 fn add_agent_task(
     board: &mut Board,
     parent: &str,
@@ -6124,6 +6882,10 @@ fn board_path() -> PathBuf {
 
 fn ideas_path() -> PathBuf {
     app_dir().join("ideas.json")
+}
+
+fn notes_path() -> PathBuf {
+    app_dir().join("notes.json")
 }
 
 fn settings_path() -> PathBuf {
@@ -6164,6 +6926,16 @@ fn load_ideas_from_disk() -> Result<Option<(IdeaBoard, Option<ViewData>, bool)>,
     let all_at_origin = file.nodes.values().all(|n| n.x == 0.0 && n.y == 0.0);
     let board = IdeaBoard::from_save_file(file)?;
     Ok(Some((board, view, all_at_origin)))
+}
+
+fn load_notes_from_disk() -> Result<Option<NotesBoard>, String> {
+    let path = notes_path();
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let board = NotesBoard::from_json(&text)?;
+    Ok(Some(board))
 }
 
 fn layout_galley(

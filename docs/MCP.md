@@ -119,7 +119,8 @@ Add an MCP server in Windsurf's MCP settings, or edit its `mcp_config.json`:
 
 | Tool | Purpose |
 | --- | --- |
-| `mindle_get_plan` | Read the project title, task tree, idea map, links and stats |
+| `mindle_get_plan` | Read the project title, task tree, idea map, note summaries, links and stats |
+| `mindle_get_notes` | Read every note with its full body |
 | `mindle_status` | Check the bridge and return the project summary |
 | `mindle_set_project` | Rename the current project root |
 | `mindle_add_task` | Add a task under a parent, or under the project root |
@@ -130,8 +131,11 @@ Add an MCP server in Windsurf's MCP settings, or edit its `mcp_config.json`:
 | `mindle_link_ideas` | Connect two ideas |
 | `mindle_unlink_ideas` | Remove a connection |
 | `mindle_delete_idea` | Delete an idea and its connections |
-| `mindle_replace_plan` | Replace both boards with a complete project map |
-| `mindle_focus` | Bring Mindle forward and focus a task or idea |
+| `mindle_add_note` | Create a note with a body, color and pin state |
+| `mindle_update_note` | Update a note's title, body, color or pin state |
+| `mindle_delete_note` | Delete a note |
+| `mindle_replace_plan` | Replace tasks and ideas, and optionally notes, with a complete project map |
+| `mindle_focus` | Bring Mindle forward and focus a task, idea or note |
 
 ## Prompts that work well
 
@@ -142,8 +146,8 @@ Add an MCP server in Windsurf's MCP settings, or edit its `mcp_config.json`:
   add the concrete next steps as tasks under the current milestone.”
 - “Mark the completed onboarding tasks done and add what remains, using the existing
   task IDs.”
-- “Compare the current Mindle plan with the open issues and update the plan. Don't
-  delete anything without asking.”
+- “Compare the current Mindle plan with the open issues, add a note with your findings,
+  and update the plan. Don't delete anything without asking.”
 
 ## Manual HTTP access
 
